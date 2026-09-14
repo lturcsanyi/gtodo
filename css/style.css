@@ -280,7 +280,7 @@ button.secondary:hover { background: var(--border); }
 
 .event-row {
   display: grid;
-  grid-template-columns: 28px 56px 3px 1fr auto;
+  grid-template-columns: auto 3px 1fr auto;
   align-items: center;
   gap: 10px;
   padding: 10px 4px;
@@ -293,13 +293,32 @@ button.secondary:hover { background: var(--border); }
   pointer-events: none;
 }
 
+.event-complete {
+  display: grid;
+  grid-template-columns: 20px 56px;
+  align-items: center;
+  gap: 10px;
+  /* Stretch the hit area to the full row height and past the row's own left
+     padding, so a tap anywhere left of the colour bar completes the event. */
+  align-self: stretch;
+  margin: -10px 0 -10px -4px;
+  padding: 10px 0 10px 4px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.event-complete:active {
+  background: var(--border);
+}
+
 .event-check {
   width: 20px;
   height: 20px;
   border: 1.5px solid var(--text-muted);
   border-radius: 50%;
   background: transparent;
-  cursor: pointer;
   flex-shrink: 0;
   padding: 0;
   display: inline-flex;
@@ -307,10 +326,10 @@ button.secondary:hover { background: var(--border); }
   justify-content: center;
   position: relative;
 }
-.event-check:hover {
+.event-complete:hover .event-check {
   border-color: var(--done);
 }
-.event-check:active {
+.event-complete:active .event-check {
   transform: scale(0.9);
 }
 .event-check.checked {
@@ -462,7 +481,8 @@ button.secondary:hover { background: var(--border); }
 
 /* Mobile tweaks */
 @media (max-width: 480px) {
-  .event-row { grid-template-columns: 24px 52px 3px 1fr auto; gap: 8px; padding: 12px 4px; }
+  .event-row { grid-template-columns: auto 3px 1fr auto; gap: 8px; padding: 12px 4px; }
+  .event-complete { grid-template-columns: 24px 52px; gap: 8px; margin: -12px 0 -12px -4px; padding: 12px 0 12px 4px; }
   .event-delete { opacity: 0.5; }
   .card { margin: 16px 0; padding: 16px; }
 

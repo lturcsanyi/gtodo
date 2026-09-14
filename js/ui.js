@@ -76,20 +76,27 @@
         if (g.dayKey < todayKey) row.classList.add('past');
         row.dataset.eventId = e.id;
 
-        const check = document.createElement('button');
-        check.className = 'event-check';
-        check.title = 'Complete (move to Done)';
-        check.setAttribute('aria-label', 'Complete');
-        check.addEventListener('click', (ev) => {
+        // Whole left zone (circle + time, everything left of the color bar) is
+        // one big tap target for "complete" — the 20px circle alone is too small.
+        const completeBtn = document.createElement('button');
+        completeBtn.className = 'event-complete';
+        completeBtn.title = 'Complete (move to Done)';
+        completeBtn.setAttribute('aria-label', 'Complete');
+        completeBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           handlers.onComplete(e, row);
         });
-        row.appendChild(check);
+
+        const check = document.createElement('span');
+        check.className = 'event-check';
+        completeBtn.appendChild(check);
 
         const time = document.createElement('span');
         time.className = 'event-time';
         time.textContent = timeLabel(e);
-        row.appendChild(time);
+        completeBtn.appendChild(time);
+
+        row.appendChild(completeBtn);
 
         const accent = document.createElement('span');
         accent.className = 'event-color';
