@@ -114,6 +114,7 @@ gtodo/
 ├── icons/icon.svg          # PWA icon
 ├── css/style.css           # dense list styling
 ├── apps-script/            # optional nightly automation (see apps-script/README.md)
+├── android/                # optional native Android app + widget (see section 7)
 └── js/
     ├── app.js              # entry, orchestrates everything
     ├── auth.js             # Google Identity Services token client
@@ -131,3 +132,27 @@ gtodo/
 - **Time zones**: events are rendered in your browser's local time zone.
 - **Optional automation**: [`apps-script/`](apps-script/) holds a standalone Google Apps Script that runs nightly *as you* and rolls unfinished todos in a chosen calendar forward to the next day, so overdue items don't get buried. It runs server-side on a schedule (the PWA can't — it only runs while open) and isn't affected by the 7-day token expiry. See [its README](apps-script/README.md) to set up.
 - The OAuth Client ID is a **public** identifier — even if you commit it, it's not a secret. The app keeps it in localStorage just to avoid polluting the repo.
+
+---
+
+## 7. Native Android app (optional)
+
+`android/` is a separate Kotlin + Jetpack Compose app with a home-screen widget. It does **not** use the Calendar REST API or OAuth: it reads and writes the calendars already synced to the phone (`CalendarContract`), and Android's account sync pushes changes to Google. So no Client ID, no weekly re-sign-in, and it works offline.
+
+Build and install (needs JDK 17+ and the Android SDK; set `sdk.dir` in `android/local.properties` or `ANDROID_HOME`):
+
+```bash
+cd android
+./gradlew assembleRelease     # app/build/outputs/apk/release/app-release.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+The release build is signed with the debug key (fine for sideloading, not for Play).
+
+Differences from the PWA:
+- **Complete** = copy the event into the Done calendar + remove this instance (Android can't move events between calendars). The copy has a new id, no reminders, no attendees. Works on single instances of recurring events too.
+- **Delete** and Complete wait ~4 s with an **Undo** snackbar before writing. Swipe right = complete, swipe left = delete.
+- **Row tap** opens the event in your default calendar app (choose it once with "Always").
+- Settings are separate from the PWA (local calendar ids); set tabs again on first run. Only calendars with sync on appear.
+- **Widget**: overdue + today for one tab (default tab, or pick via "Reconfigure"). Tapping the circle completes immediately, without undo.
+

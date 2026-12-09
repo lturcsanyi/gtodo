@@ -1,0 +1,54 @@
+package io.github.lturcsanyi.gtodo.data
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+
+data class Tab(val calendarId: Long, val name: String)
+
+data class Settings(
+    val tabs: List<Tab> = emptyList(),  // ordered, 1..MAX_TABS
+    val defaultCalendarId: Long? = null, // tab shown on cold start
+    val doneCalendarId: Long? = null,    // "Complete" copies the event here
+) {
+    val isComplete: Boolean get() = tabs.isNotEmpty() && doneCalendarId != null
+
+    // Keep `current` if it's still a tab; else the default; else the first tab.
+    fun pickTab(current: Long?): Long? {
+        val ids = tabs.map { it.calendarId }
+        return when {
+            current in ids -> current
+            defaultCalendarId in ids -> defaultCalendarId
+            else -> ids.firstOrNull()
+        }
+    }
+}
+
+data class CalendarInfo(
+    val id: Long,
+    val name: String,
+    val accountName: String,
+    val accountType: String,
+    val color: Int,
+    val writable: Boolean,
+)
+
+// One instance of an event (recurring events expand to many).
+data class TodoEvent(
+    val eventId: Long,
+    val calendarId: Long,
+    val title: String,
+    val begin: Long,
+    val end: Long,
+    val allDay: Boolean,
+    val color: Int,
+) {
+    val key: String get() = "$eventId@$begin"
+
+    // All-day instances are stored as UTC midnights, so read their date in UTC.
+    val day: LocalDate
+        get() = Instant.ofEpochMilli(begin)
+            .atZone(if (allDay) ZoneOffset.UTC else ZoneId.systemDefault())
+            .toLocalDate()
+}

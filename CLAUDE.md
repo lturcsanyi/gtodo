@@ -16,6 +16,8 @@ python3 -m http.server 8000
 
 Deploy: `git push` to `main`. GitHub Pages serves from repo root.
 
+Exception to "no build step": `android/` is a standalone Gradle project (native app + widget, see below). Build: `cd android && ./gradlew assembleRelease`. It doesn't affect the PWA or Pages.
+
 ## Architecture
 
 Five JS files, each an IIFE that attaches a single global (`Store`, `Auth`, `Api`, `UI`, plus `app.js` which has no global). **Script load order in `index.html` matters** — `app.js` must load last; the others are referenced by name at runtime.
@@ -48,3 +50,14 @@ Bump the cache name in `sw.js` (`const CACHE = 'gtodo-shell-vN'`) — otherwise 
 - OAuth runs in Google's **Testing** mode (single user). Refresh tokens expire every ~7 days; user re-signs in.
 - The OAuth Client ID is a public identifier — the only reason it lives in localStorage (not in the repo) is to keep the repo independent of any one user's Google project.
 - Scope requested: `https://www.googleapis.com/auth/calendar` (full read/write, required for `events.move` and `events.delete`).
+
+## Android app (`android/`)
+
+Kotlin + Compose + Glance widget. Uses the on-device calendar provider (`CalendarContract`), not REST/OAuth — Android's account sync talks to Google.
+- `data/CalendarRepository.kt` — queries `Instances` (same 1000d back / 365d ahead window), `complete()` = insert copy into Done + remove instance in one `applyBatch` (plain event → delete; recurring → cancelled exception; existing exception → set CANCELED). `changes()` is a ContentObserver flow.
+- `data/SettingsStore.kt` — SharedPreferences JSON, same shape as the PWA's `gtodo.settings.v1` but with local `Long` calendar ids; also per-widget tab.
+- `ui/TodoViewModel.kt` — writes are delayed `UNDO_WINDOW_MS` on `AppScope` (process-wide) so Undo can cancel them.
+- `widget/` — `WidgetUpdates` arms a content-URI-triggered WorkManager job + a just-after-midnight job; the worker re-arms both.
+- Row tap = generic `ACTION_VIEW` on the event URI → user's default calendar app.
+- No tests; verify on a device.
+
