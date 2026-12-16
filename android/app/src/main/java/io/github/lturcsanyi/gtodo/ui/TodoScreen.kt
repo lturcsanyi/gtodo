@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -141,7 +140,10 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
     val rows = remember(visible, today) { buildRows(visible, today) }
     val colors = remember(state.calendars) { state.calendars.associate { it.id to it.color } }
     // One list per tab: sharing it makes the outgoing tab's rows fade out over the new ones.
-    val listState = key(listKey) { rememberLazyListState() }
+    // Not key(listKey) { rememberLazyListState() }: a movable group here broke the
+    // remembered slots after it, so Scaffold kept stale slot lambdas on tab switch.
+    val listStates = remember { mutableMapOf<Long?, LazyListState>() }
+    val listState = listStates.getOrPut(listKey) { LazyListState() }
     var adding by remember { mutableStateOf(false) }
 
     BackHandler(enabled = showDone) { vm.toggleDone() }
