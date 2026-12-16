@@ -30,15 +30,18 @@ Boot flow (`js/app.js` → `boot()`):
 
 Layer responsibilities:
 - **`store.js`** — localStorage settings under key `gtodo.settings.v1` (`clientId`, `tabs[]` of `{calendarId, name}` (1–5, ordered), `defaultCalendarId`, `doneCalendarId`). `load()` one-time-migrates the old `sourceCalendarIds[]`/`importantCalendarId` model into `tabs[]`; `MAX_TABS` is exported.
-- **`auth.js`** — Google Identity Services token client. Caches `{token, expiresAt}` under `gtodo.auth.v1`. Single in-flight token request tracked via `pendingResolve`/`pendingReject`. `ensureToken()` is the public entry point used by `api.js`; it auto-falls back from silent → consent prompt.
-- **`api.js`** — Thin `fetch` wrapper over Calendar REST v3. `listEvents()` fans out across selected calendars in parallel, tags each event with `_calendarId`, paginates fully, sorts by start. Default window is **1000 days back, 365 days ahead** (wide, by design — the app is also a history viewer). Per-calendar failures are logged and swallowed so one bad calendar doesn't blank the list.
-- **`ui.js`** — Day-grouped rendering. Headers get `data-today` / `data-future` attributes; `app.js#scrollToToday` uses these as scroll anchors. Date/time formatting is hardcoded to `'hu-HU'` locale. Also owns the **tabs editor** (`renderTabsEditor`/`readTabsEditor`): one row per tab (default radio, calendar select, name, ▲▼ reorder, × remove), reused by both the picker and settings drawer.
-- **`app.js`** — Builds the bottom tab bar from `settings.tabs` (one button per calendar; bar shown only when ≥2 tabs). `currentTab` is the active calendarId; `renderCurrentTab` filters `eventsCache` by it. A full reload lands on `defaultCalendarId`; in-session refresh keeps the current tab if still valid.
+- **`auth.js`** — Google Identity Services token client. Caches `{token, expiresAt, email}` under `gtodo.auth.v1`. GIS has one shared callback, so concurrent callers join one in-flight request (`waiters[]`) and all settle together; `error_callback` settles popup failures. `ensureToken()` (used by `api.js`) is cached token → silent refresh, and **never** opens the consent popup (blocked without a click): it throws an error with `authRequired: true`, and `app.js` shows the sign-in button.
+- **`api.js`** — Thin `fetch` wrapper over Calendar REST v3; a 401 drops the token and retries once. `listEvents()` fans out across calendars in parallel, tags each event with `_calendarId`, paginates fully, requests only `LIST_FIELDS`. Default window is **1000 days back, 365 days ahead** (wide, by design — the app is also a history viewer). One failing calendar is logged and skipped, but auth errors and an all-calendars failure throw (an empty result would wipe the cache). `relocateEvent()` = move to another calendar (see Event actions).
+- **`ui.js`** — Day-grouped rendering (all-day first within a day). Headers are sticky and get `data-today` / `data-future` attributes; `app.js` uses these as scroll anchors and for the floating Today chip. Date/time formatting is hardcoded to `'hu-HU'` locale; all-day dates are parsed as local dates. Owns the row swipe gesture, toast, action sheet (`<dialog id="sheet">`), pull-to-refresh, date helpers (`shiftedTimes`, `newEventTimes`), and the **tabs editor** (`renderTabsEditor`/`readTabsEditor`): one row per tab (default radio, calendar select, name, ▲▼ reorder, × remove), reused by both the picker and settings drawer.
+- **`app.js`** — Builds the bottom tab bar from `settings.tabs` (one button per calendar with its colour dot; bar shown only when ≥2 tabs). `currentTab` is the active calendarId; `renderCurrentTab` filters `eventsCache` by it, or shows `doneEvents` in **Done mode** (✓ button). A full reload lands on `defaultCalendarId`; in-session refresh keeps the current tab and scroll position. The last list is cached under `gtodo.cache.v1` and rendered before auth on boot (cleared on sign-out). On `visibilitychange`: hidden → flush pending writes; visible → refetch if older than `STALE_MS`, re-label days after midnight.
 - **`sw.js`** — App-shell cache, network-first for same-origin, never touches cross-origin (Google APIs/GIS pass through).
 
-Event actions:
-- **Complete** = `events.move` to the configured Done calendar (not a status change). Recurring events will likely fail because `move` acts on the series; we list with `singleEvents=true` so the event id is an instance id.
+Event actions (all undoable: `schedule()` hides/replaces the row via `overrides`, writes after `UNDO_MS`; the toast's Undo cancels; `overrides` survive refreshes):
+- **Complete** = `Api.relocateEvent` to the Done calendar, stamping `extendedProperties.private.gtodoFrom = <source calendarId>`. Plain events: patch the stamp, then `events.move`. Recurring instances (`recurringEventId` set; we list with `singleEvents=true`): `events.move` acts on the series, so insert a copy into Done + `events.delete` the instance id (cancels just that one).
 - **Delete** = `events.delete`. Works on single instances.
+- **Reschedule** = `events.patch` with new `start`/`end` (`UI.shiftedTimes`: keeps time of day + duration; all-day keeps its span). On an instance id this changes just that instance.
+- **Restore** (Done mode) = `relocateEvent` back to the `gtodoFrom` tab; asks via the action sheet when the stamp is missing or not a current tab.
+- **Quick add** = `events.insert` into the current tab (all-day, or 30 min at the given time).
 - **Row tap** opens `e.htmlLink` in a new tab.
 
 ## When changing JS or CSS files
@@ -54,9 +57,10 @@ Bump the cache name in `sw.js` (`const CACHE = 'gtodo-shell-vN'`) — otherwise 
 ## Android app (`android/`)
 
 Kotlin + Compose + Glance widget. Uses the on-device calendar provider (`CalendarContract`), not REST/OAuth — Android's account sync talks to Google.
-- `data/CalendarRepository.kt` — queries `Instances` (same 1000d back / 365d ahead window), `complete()` = insert copy into Done + remove instance in one `applyBatch` (plain event → delete; recurring → cancelled exception; existing exception → set CANCELED). `changes()` is a ContentObserver flow.
+- `data/CalendarRepository.kt` — queries `Instances` (same 1000d back / 365d ahead window; tabs + Done). `moveTo()` = insert copy into the target calendar + remove instance in one `applyBatch` (plain event → delete; recurring → cancelled exception; existing exception → set CANCELED); `complete()` and restore use it. `reschedule()` updates DTSTART/DTEND in place, except a recurring instance (copy at the new time + cancel). `insert()` for quick add. `changes()` is a ContentObserver flow.
 - `data/SettingsStore.kt` — SharedPreferences JSON, same shape as the PWA's `gtodo.settings.v1` but with local `Long` calendar ids; also per-widget tab.
-- `ui/TodoViewModel.kt` — writes are delayed `UNDO_WINDOW_MS` on `AppScope` (process-wide) so Undo can cancel them.
+- `ui/TodoViewModel.kt` — writes (complete, delete, reschedule, restore) are delayed `UNDO_WINDOW_MS` on `AppScope` (process-wide) so Undo can cancel them. `showDone` switches the list to the Done calendar. No origin stamp on Android (ExtendedProperties is sync-adapter-only), so restore asks for the tab.
+- `ui/Dialogs.kt` — quick-add dialog, date and time pickers. Long-press a row = reschedule menu.
 - `widget/` — `WidgetUpdates` arms a content-URI-triggered WorkManager job + a just-after-midnight job; the worker re-arms both.
 - Row tap = generic `ACTION_VIEW` on the event URI → user's default calendar app.
 - No tests; verify on a device.

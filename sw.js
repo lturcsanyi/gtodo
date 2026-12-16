@@ -1,6 +1,6 @@
 // Minimal service worker: cache the app shell, network-first for everything else.
 // Bumps cache name when files change so users get fresh code.
-const CACHE = 'gtodo-shell-v14';
+const CACHE = 'gtodo-shell-v15';
 const SHELL = [
   './',
   './index.html',

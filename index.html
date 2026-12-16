@@ -12,9 +12,10 @@
 </head>
 <body>
   <header class="appbar">
-    <h1>gtodo</h1>
+    <h1 id="app-title">gtodo</h1>
     <div class="appbar-actions">
       <button id="today-btn" class="text-btn" title="Jump to today" aria-label="Jump to today">Today</button>
+      <button id="done-btn" class="icon-btn" title="Completed (Done calendar)" aria-label="Completed">✓</button>
       <button id="refresh-btn" class="icon-btn" title="Refresh" aria-label="Refresh">↻</button>
       <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
     </div>
@@ -66,9 +67,12 @@
 
     <!-- Main list -->
     <section id="view-list" class="view hidden">
+      <div id="ptr" class="ptr hidden" aria-hidden="true">↻</div>
       <div id="event-list" class="event-list"></div>
       <p id="empty-msg" class="muted center hidden">No upcoming events. ✨</p>
-      <p id="error-msg" class="error center hidden"></p>
+      <!-- Floating controls (inside the view so they hide with it) -->
+      <button id="today-chip" class="today-chip hidden" type="button">↓ Today</button>
+      <button id="add-btn" class="fab" type="button" title="Add todo" aria-label="Add todo">+</button>
     </section>
   </main>
 
@@ -113,6 +117,40 @@
       </div>
     </div>
   </div>
+
+  <!-- Undo / status / error messages -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite">
+    <span class="toast-text"></span>
+    <button type="button" class="toast-undo hidden">Undo</button>
+  </div>
+
+  <!-- Quick add -->
+  <dialog id="add-dialog" class="sheet">
+    <form id="add-form">
+      <h3>New todo<span class="muted"> · <span id="add-tab-name"></span></span></h3>
+      <input id="add-title" type="text" placeholder="What needs doing?" autocomplete="off" enterkeyhint="done" />
+      <div class="chip-row">
+        <button type="button" class="chip" data-offset="0">Today</button>
+        <button type="button" class="chip" data-offset="1">Tomorrow</button>
+        <input id="add-date" type="date" required />
+      </div>
+      <div class="chip-row">
+        <input id="add-time" type="time" />
+        <span class="muted small">No time = all day</span>
+      </div>
+      <div class="row-actions">
+        <button type="button" id="add-cancel" class="secondary">Cancel</button>
+        <button type="submit" class="primary">Add</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Action sheet (reschedule, restore target) -->
+  <dialog id="sheet" class="sheet">
+    <h3 class="sheet-title"></h3>
+    <div class="sheet-actions"></div>
+    <button type="button" class="sheet-cancel secondary">Cancel</button>
+  </dialog>
 
   <!-- Google Identity Services -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>

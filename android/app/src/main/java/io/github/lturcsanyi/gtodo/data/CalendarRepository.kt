@@ -18,6 +18,10 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
@@ -95,25 +99,75 @@ class CalendarRepository(context: Context) {
         return events.sortedWith(compareBy<TodoEvent>({ it.day }, { !it.allDay }, { it.begin }))
     }
 
-    // Android can't move an event between calendars, so "complete" = insert a
-    // copy into the Done calendar + remove this instance, in one batch.
-    fun complete(event: TodoEvent, doneCalendarId: Long) {
+    fun complete(event: TodoEvent, doneCalendarId: Long) = moveTo(event, doneCalendarId)
+
+    // Android can't move an event between calendars, so "move" = insert a copy
+    // into `calendarId` + remove this instance, in one batch. Used by complete
+    // (tab → Done) and restore (Done → tab).
+    fun moveTo(event: TodoEvent, calendarId: Long) {
         val src = readEvent(event.eventId) ?: error("Event not found")
+        val ops = arrayListOf(insertCopyOp(src, event, calendarId, event.begin, event.end))
+        ops += removeOps(event, src)
+        resolver.applyBatch(CalendarContract.AUTHORITY, ops)
+    }
+
+    // Puts this instance on `day`, keeping its time of day and length.
+    fun reschedule(event: TodoEvent, day: LocalDate) {
+        val src = readEvent(event.eventId) ?: error("Event not found")
+        val (begin, end) = event.shiftedTo(day)
+        val ops = if (src.isRecurring) {
+            // One instance of a series: copy it to the new time, cancel this one
+            // (same as complete). ⚠ The copy has no reminders.
+            arrayListOf(insertCopyOp(src, event, event.calendarId, begin, end)).apply { addAll(removeOps(event, src)) }
+        } else {
+            // Plain event or an existing exception: change its times in place.
+            val update = ContentProviderOperation.newUpdate(ContentUris.withAppendedId(Events.CONTENT_URI, event.eventId))
+                .withValue(Events.DTSTART, begin)
+            // An event with DURATION keeps its length; setting DTEND too is invalid.
+            if (src.duration == null) update.withValue(Events.DTEND, end)
+            arrayListOf(update.build())
+        }
+        resolver.applyBatch(CalendarContract.AUTHORITY, ops)
+    }
+
+    // New todo: all-day when `time` is null, else 30 minutes from `time`.
+    fun insert(calendarId: Long, title: String, day: LocalDate, time: LocalTime?) {
+        val values = ContentValues().apply {
+            put(Events.CALENDAR_ID, calendarId)
+            put(Events.TITLE, title)
+            if (time == null) {
+                // All-day events are stored as UTC midnights.
+                put(Events.ALL_DAY, 1)
+                put(Events.DTSTART, day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
+                put(Events.DTEND, day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
+                put(Events.EVENT_TIMEZONE, "UTC")
+            } else {
+                val zone = ZoneId.systemDefault()
+                val start = day.atTime(time).atZone(zone).toInstant().toEpochMilli()
+                put(Events.ALL_DAY, 0)
+                put(Events.DTSTART, start)
+                put(Events.DTEND, start + TimeUnit.MINUTES.toMillis(30))
+                put(Events.EVENT_TIMEZONE, zone.id)
+            }
+        }
+        resolver.insert(Events.CONTENT_URI, values) ?: error("Insert failed")
+    }
+
+    // A standalone copy of this instance in `calendarId` at [begin, end).
+    private fun insertCopyOp(src: EventRow, event: TodoEvent, calendarId: Long, begin: Long, end: Long): ContentProviderOperation {
         val copy = ContentValues().apply {
-            put(Events.CALENDAR_ID, doneCalendarId)
+            put(Events.CALENDAR_ID, calendarId)
             put(Events.TITLE, src.title)
             put(Events.DESCRIPTION, src.description)
             put(Events.EVENT_LOCATION, src.location)
-            put(Events.DTSTART, event.begin)
-            put(Events.DTEND, event.end)
+            put(Events.DTSTART, begin)
+            put(Events.DTEND, end)
             put(Events.ALL_DAY, if (event.allDay) 1 else 0)
             put(Events.EVENT_TIMEZONE, if (event.allDay) "UTC" else src.timeZone ?: TimeZone.getDefault().id)
             // No reminders on finished todos.
             put(Events.HAS_ALARM, 0)
         }
-        val ops = arrayListOf(ContentProviderOperation.newInsert(Events.CONTENT_URI).withValues(copy).build())
-        ops += removeOps(event, src)
-        resolver.applyBatch(CalendarContract.AUTHORITY, ops)
+        return ContentProviderOperation.newInsert(Events.CONTENT_URI).withValues(copy).build()
     }
 
     fun delete(event: TodoEvent) {
@@ -149,6 +203,7 @@ class CalendarRepository(context: Context) {
         val description: String?,
         val location: String?,
         val timeZone: String?,
+        val duration: String?,
         val isRecurring: Boolean,
         val isException: Boolean,
     )
@@ -161,6 +216,7 @@ class CalendarRepository(context: Context) {
             Events.EVENT_TIMEZONE,
             Events.RRULE,
             Events.ORIGINAL_ID,
+            Events.DURATION,
         )
         return resolver.query(ContentUris.withAppendedId(Events.CONTENT_URI, eventId), projection, null, null, null)
             ?.use { c ->
@@ -170,6 +226,7 @@ class CalendarRepository(context: Context) {
                     description = c.getString(1),
                     location = c.getString(2),
                     timeZone = c.getString(3),
+                    duration = c.getString(6),
                     isRecurring = !c.isNull(4),
                     isException = !c.isNull(5),
                 )

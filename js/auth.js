@@ -12,9 +12,25 @@
   let tokenExpiresAt = 0;
   let userEmail = null;
 
-  // Promise-resolver pattern: GIS callback fires later, we wait for it.
-  let pendingResolve = null;
-  let pendingReject = null;
+  // Callers waiting for the token request in flight. GIS has one shared
+  // callback, so every concurrent caller joins the same request and all of
+  // them settle together (one slot per caller would drop all but the last).
+  let waiters = [];
+  let inFlight = false;
+
+  function settle(fn) {
+    const w = waiters;
+    waiters = [];
+    inFlight = false;
+    w.forEach(fn);
+  }
+
+  // Thrown when only an interactive sign-in (a click) can get a new token.
+  function authRequiredError() {
+    const err = new Error('Session expired. Sign in again.');
+    err.authRequired = true;
+    return err;
+  }
 
   function isReady() {
     return typeof google !== 'undefined' && google.accounts && google.accounts.oauth2;
@@ -66,18 +82,22 @@
       scope: SCOPES,
       callback: (resp) => {
         if (resp.error) {
-          if (pendingReject) pendingReject(new Error(resp.error));
-        } else {
-          accessToken = resp.access_token;
-          // GIS gives expires_in in seconds.
-          tokenExpiresAt = Date.now() + (resp.expires_in - 60) * 1000;
-          saveCachedToken();
-          if (pendingResolve) pendingResolve(accessToken);
-          // Fire-and-forget email fetch on first sign-in so subsequent refreshes
-          // can disambiguate the account silently.
-          if (!userEmail) fetchUserEmail();
+          settle(w => w.reject(new Error(resp.error_description || resp.error)));
+          return;
         }
-        pendingResolve = pendingReject = null;
+        accessToken = resp.access_token;
+        // GIS gives expires_in in seconds.
+        tokenExpiresAt = Date.now() + (resp.expires_in - 60) * 1000;
+        saveCachedToken();
+        settle(w => w.resolve(accessToken));
+        // Fire-and-forget email fetch on first sign-in so subsequent refreshes
+        // can disambiguate the account silently.
+        if (!userEmail) fetchUserEmail();
+      },
+      // Popup blocked / closed by the user. GIS reports these here, not via
+      // `callback`; without this handler the request never settles.
+      error_callback: (err) => {
+        settle(w => w.reject(new Error((err && (err.message || err.type)) || 'Sign-in popup failed')));
       },
     });
   }
@@ -99,8 +119,10 @@
 
   function requestToken(prompt) {
     return new Promise((resolve, reject) => {
-      pendingResolve = resolve;
-      pendingReject = reject;
+      waiters.push({ resolve, reject });
+      // Join the request in flight. Consent (a click) always opens its own.
+      if (inFlight && prompt !== 'consent') return;
+      inFlight = true;
       const opts = { prompt };
       // Pin the refresh to the previously-signed-in account so GIS doesn't
       // show the account chooser when multiple Google accounts are active.
@@ -130,18 +152,27 @@
     return requestToken('');
   }
 
-  // Silent refresh if we have a previous session; otherwise interactive.
+  // Cached token, else a silent refresh. Never opens the consent popup: that
+  // needs a click (popup blockers), so callers get an `authRequired` error and
+  // the UI shows a sign-in button instead.
   async function ensureToken() {
     if (accessToken && Date.now() < tokenExpiresAt) return accessToken;
     await whenReady();
     const settings = Store.load();
     if (!tokenClient) init(settings.clientId);
-    // empty prompt = silent if previously authorized
     try {
-      return await requestToken('');
-    } catch {
-      return await requestToken('consent');
+      return await requestToken(''); // empty prompt = silent if previously authorized
+    } catch (err) {
+      console.warn('[gtodo] silent token refresh failed', err);
+      throw authRequiredError();
     }
+  }
+
+  // Drop the in-memory token (e.g. the API answered 401) so the next
+  // ensureToken() fetches a fresh one.
+  function invalidate() {
+    accessToken = null;
+    tokenExpiresAt = 0;
   }
 
   function signOut() {
@@ -166,5 +197,5 @@
     return !!accessToken && Date.now() < tokenExpiresAt;
   }
 
-  window.Auth = { signIn, signOut, ensureToken, silentRefresh, getToken, getEmail, isSignedIn, init, whenReady, loadCachedToken };
+  window.Auth = { signIn, signOut, ensureToken, silentRefresh, invalidate, getToken, getEmail, isSignedIn, init, whenReady, loadCachedToken };
 })();

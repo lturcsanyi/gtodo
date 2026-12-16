@@ -2,6 +2,7 @@ package io.github.lturcsanyi.gtodo.ui
 
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,6 +10,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import io.github.lturcsanyi.gtodo.data.Tab
@@ -31,6 +35,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -41,6 +47,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,7 +90,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lturcsanyi.gtodo.data.TodoEvent
 import io.github.lturcsanyi.gtodo.data.openEvent
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
 import kotlin.math.abs
 
 private sealed interface ListRow {
@@ -124,12 +133,18 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
     val scope = rememberCoroutineScope()
     val tabs = state.settings.tabs
     val currentTab = state.currentTab
+    val showDone = state.showDone
+    // Identifies the list on screen: a tab's calendar, or the Done view.
+    val listKey: Long? = if (showDone) DONE_LIST_KEY else currentTab
     val visible = state.visibleEvents
     val today = LocalDate.now()
     val rows = remember(visible, today) { buildRows(visible, today) }
     val colors = remember(state.calendars) { state.calendars.associate { it.id to it.color } }
     // One list per tab: sharing it makes the outgoing tab's rows fade out over the new ones.
-    val listState = key(currentTab) { rememberLazyListState() }
+    val listState = key(listKey) { rememberLazyListState() }
+    var adding by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = showDone) { vm.toggleDone() }
 
     LaunchedEffect(Unit) {
         vm.messages.collect { msg ->
@@ -150,10 +165,10 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
     // later data refreshes). Keyed on emptiness too: after first-run setup the
     // tab is set before its events arrive.
     var scrolledTab by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(currentTab, rows.items.isNotEmpty()) {
-        if (rows.items.isNotEmpty() && scrolledTab != currentTab) {
+    LaunchedEffect(listKey, rows.items.isNotEmpty()) {
+        if (rows.items.isNotEmpty() && scrolledTab != listKey) {
             listState.scrollToItem(rows.anchor)
-            scrolledTab = currentTab
+            scrolledTab = listKey
         }
     }
 
@@ -186,15 +201,24 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
             TabBar(
                 tabs = tabs,
                 current = currentTab,
+                showDone = showDone,
                 colors = colors,
                 onSelect = vm::selectTab,
                 onToday = ::scrollToToday,
                 onSync = vm::refresh,
+                onToggleDone = vm::toggleDone,
                 onSettings = onOpenSettings,
             )
         },
         floatingActionButton = {
-            TodayChip(direction = todayDirection, onClick = ::scrollToToday)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TodayChip(direction = todayDirection, onClick = ::scrollToToday)
+                if (!showDone && currentTab != null) {
+                    FloatingActionButton(onClick = { adding = true }) {
+                        Icon(Icons.Filled.Add, contentDescription = "Add todo")
+                    }
+                }
+            }
         },
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.surface,
@@ -214,31 +238,54 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
                     // Scrollable so pull-to-refresh still works when empty.
                     item {
                         Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("No events. ✨", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                if (showDone) "Nothing completed yet." else "No events. ✨",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
                         }
                     }
                 }
-                else -> key(currentTab) {
+                else -> key(listKey) {
                     EventList(
                         rows = rows,
                         listState = listState,
+                        done = showDone,
+                        tabs = tabs,
+                        returnTab = currentTab,
                         onComplete = { confirmTick(); vm.complete(it) },
                         onDelete = { confirmTick(); vm.delete(it) },
+                        onRestore = { e, calendarId -> confirmTick(); vm.restore(e, calendarId) },
+                        onReschedule = { e, day -> confirmTick(); vm.reschedule(e, day) },
                         onOpen = { context.openEvent(it) },
                     )
                 }
             }
         }
     }
+
+    if (adding) {
+        AddTodoDialog(
+            tabName = tabs.firstOrNull { it.calendarId == currentTab }?.name.orEmpty(),
+            onAdd = { title, day, time -> adding = false; vm.add(title, day, time) },
+            onDismiss = { adding = false },
+        )
+    }
 }
+
+private const val DONE_LIST_KEY = -1L // calendar ids are positive
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EventList(
     rows: Rows,
     listState: LazyListState,
+    done: Boolean,
+    tabs: List<Tab>,
+    returnTab: Long?,
     onComplete: (TodoEvent) -> Unit,
     onDelete: (TodoEvent) -> Unit,
+    onRestore: (TodoEvent, Long) -> Unit,
+    onReschedule: (TodoEvent, LocalDate) -> Unit,
     onOpen: (TodoEvent) -> Unit,
 ) {
     LazyColumn(
@@ -252,8 +299,13 @@ private fun EventList(
                 is EventItem -> item(key = row.key) {
                     SwipeableEventRow(
                         item = row,
+                        done = done,
+                        tabs = tabs,
+                        returnTab = returnTab,
                         onComplete = { onComplete(row.event) },
                         onDelete = { onDelete(row.event) },
+                        onRestore = { onRestore(row.event, it) },
+                        onReschedule = { onReschedule(row.event, it) },
                         onOpen = { onOpen(row.event) },
                         modifier = Modifier.animateItem(),
                     )
@@ -284,14 +336,48 @@ private fun DayHeaderView(header: DayHeader) {
 
 private const val SWIPE_FRACTION = 0.5f // of the row width
 
+private enum class RowMenu { Reschedule, Restore }
+
+// Same targets as the PWA: Today / Tomorrow / Next Monday, minus the current day.
+private fun rescheduleOptions(current: LocalDate, today: LocalDate): List<Pair<String, LocalDate>> =
+    listOf(
+        "Today" to today,
+        "Tomorrow" to today.plusDays(1),
+        "Next Monday" to today.with(TemporalAdjusters.next(DayOfWeek.MONDAY)),
+    ).filter { it.second != current }
+
+// Todo rows: tap circle / swipe right = complete, long-press = reschedule menu.
+// Done rows: tap circle = restore (asks which tab), swipe right = restore to the
+// tab you came from. Swipe left deletes in both.
 @Composable
 private fun SwipeableEventRow(
     item: EventItem,
+    done: Boolean,
+    tabs: List<Tab>,
+    returnTab: Long?,
     onComplete: () -> Unit,
     onDelete: () -> Unit,
+    onRestore: (Long) -> Unit,
+    onReschedule: (LocalDate) -> Unit,
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var menu by remember { mutableStateOf<RowMenu?>(null) }
+    var pickDay by remember { mutableStateOf(false) }
+
+    fun swipeRight() {
+        if (!done) onComplete()
+        else (returnTab ?: tabs.firstOrNull()?.calendarId)?.let(onRestore)
+    }
+
+    fun tapCheck() {
+        when {
+            !done -> onComplete()
+            tabs.size == 1 -> onRestore(tabs[0].calendarId)
+            else -> menu = RowMenu.Restore
+        }
+    }
+
     // Deliberate drags only: a quick flick while scrolling would otherwise
     // dismiss after a short drag (Material accepts any fast fling).
     var rowWidth by remember { mutableFloatStateOf(0f) }
@@ -301,43 +387,87 @@ private fun SwipeableEventRow(
             val farEnough = rowWidth > 0f && abs(dismissState.requireOffset()) >= rowWidth * SWIPE_FRACTION
             when {
                 !farEnough -> false
-                value == SwipeToDismissBoxValue.StartToEnd -> { onComplete(); true }
+                value == SwipeToDismissBoxValue.StartToEnd -> { swipeRight(); true }
                 value == SwipeToDismissBoxValue.EndToStart -> { onDelete(); true }
                 else -> false
             }
         },
         positionalThreshold = { it * SWIPE_FRACTION },
     )
-    SwipeToDismissBox(
-        state = dismissState,
-        modifier = modifier.onSizeChanged { rowWidth = it.width.toFloat() },
-        backgroundContent = {
-            val (bg, icon, align) = when (dismissState.dismissDirection) {
-                SwipeToDismissBoxValue.StartToEnd ->
-                    Triple(MaterialTheme.colorScheme.tertiaryContainer, Icons.Filled.Check, Alignment.CenterStart)
-                SwipeToDismissBoxValue.EndToStart ->
-                    Triple(MaterialTheme.colorScheme.errorContainer, Icons.Filled.Delete, Alignment.CenterEnd)
-                SwipeToDismissBoxValue.Settled -> Triple(Color.Transparent, null, Alignment.CenterStart)
+    Box(modifier) {
+        SwipeToDismissBox(
+            state = dismissState,
+            modifier = Modifier.onSizeChanged { rowWidth = it.width.toFloat() },
+            backgroundContent = {
+                val (bg, icon, align) = when (dismissState.dismissDirection) {
+                    SwipeToDismissBoxValue.StartToEnd ->
+                        Triple(
+                            MaterialTheme.colorScheme.tertiaryContainer,
+                            if (done) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Check,
+                            Alignment.CenterStart,
+                        )
+                    SwipeToDismissBoxValue.EndToStart ->
+                        Triple(MaterialTheme.colorScheme.errorContainer, Icons.Filled.Delete, Alignment.CenterEnd)
+                    SwipeToDismissBoxValue.Settled -> Triple(Color.Transparent, null, Alignment.CenterStart)
+                }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(bg)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = align,
+                ) {
+                    icon?.let { Icon(it, contentDescription = null) }
+                }
+            },
+        ) {
+            EventRow(
+                item = item,
+                done = done,
+                onCheck = ::tapCheck,
+                onOpen = onOpen,
+                onLongPress = { if (!done) menu = RowMenu.Reschedule },
+            )
+        }
+        DropdownMenu(expanded = menu != null, onDismissRequest = { menu = null }) {
+            when (menu) {
+                RowMenu.Reschedule -> {
+                    rescheduleOptions(item.event.day, LocalDate.now()).forEach { (label, day) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = { menu = null; onReschedule(day) })
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Pick a date…") },
+                        leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
+                        onClick = { menu = null; pickDay = true },
+                    )
+                }
+                RowMenu.Restore -> tabs.forEach { tab ->
+                    DropdownMenuItem(text = { Text("Restore to ${tab.name}") }, onClick = { menu = null; onRestore(tab.calendarId) })
+                }
+                null -> {}
             }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 3.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(bg)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = align,
-            ) {
-                icon?.let { Icon(it, contentDescription = null) }
-            }
-        },
-    ) {
-        EventRow(item, onComplete, onOpen)
+        }
+    }
+    if (pickDay) {
+        DayPickerDialog(
+            initial = item.event.day,
+            onPick = { pickDay = false; onReschedule(it) },
+            onDismiss = { pickDay = false },
+        )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun EventRow(item: EventItem, onComplete: () -> Unit, onOpen: () -> Unit) {
+private fun EventRow(
+    item: EventItem,
+    done: Boolean,
+    onCheck: () -> Unit,
+    onOpen: () -> Unit,
+    onLongPress: () -> Unit,
+) {
     val e = item.event
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -351,21 +481,38 @@ private fun EventRow(item: EventItem, onComplete: () -> Unit, onOpen: () -> Unit
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .heightIn(min = 56.dp)
-                .clickable(onClick = onOpen),
+                .combinedClickable(onClick = onOpen, onLongClick = onLongPress),
         ) {
             // Whole left zone (circle + time) completes — a bigger target than the circle.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
-                    .clickable(onClick = onComplete)
+                    .clickable(onClick = onCheck)
                     .padding(start = 12.dp, end = 6.dp, top = 16.dp, bottom = 16.dp),
             ) {
-                Box(
-                    Modifier
-                        .size(22.dp)
-                        .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                )
+                if (done) {
+                    Box(
+                        Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = "Restore",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                } else {
+                    Box(
+                        Modifier
+                            .size(22.dp)
+                            .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                    )
+                }
                 Text(
                     timeLabel(e),
                     style = MaterialTheme.typography.labelSmall,
@@ -401,10 +548,12 @@ private fun EventRow(item: EventItem, onComplete: () -> Unit, onOpen: () -> Unit
 private fun TabBar(
     tabs: List<Tab>,
     current: Long?,
+    showDone: Boolean,
     colors: Map<Long, Int>,
     onSelect: (Long) -> Unit,
     onToday: () -> Unit,
     onSync: () -> Unit,
+    onToggleDone: () -> Unit,
     onSettings: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -419,29 +568,17 @@ private fun TabBar(
                 .padding(horizontal = 8.dp),
         ) {
             tabs.forEach { tab ->
-                val selected = tab.calendarId == current
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
-                        .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                        .clickable { onSelect(tab.calendarId) }
-                        .padding(horizontal = 10.dp),
+                TabPill(
+                    label = tab.name,
+                    selected = !showDone && tab.calendarId == current,
+                    onClick = { onSelect(tab.calendarId) },
                 ) {
                     ColorDot(colors[tab.calendarId]?.let(::Color) ?: Color.Gray, 8)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        tab.name,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                }
+            }
+            if (showDone) {
+                TabPill(label = "Done", selected = true, onClick = {}) {
+                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                 }
             }
             Box {
@@ -453,6 +590,11 @@ private fun TabBar(
                         text = { Text("Today") },
                         leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
                         onClick = { menuOpen = false; onToday() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (showDone) "Back to todos" else "Done") },
+                        leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) },
+                        onClick = { menuOpen = false; onToggleDone() },
                     )
                     DropdownMenuItem(
                         text = { Text("Sync") },
@@ -467,6 +609,34 @@ private fun TabBar(
                 }
             }
         }
+    }
+}
+
+// One pill in the tab bar, filled when selected. `leading` = colour dot or icon.
+@Composable
+private fun RowScope.TabPill(label: String, selected: Boolean, onClick: () -> Unit, leading: @Composable () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = Modifier
+            .weight(1f)
+            .height(38.dp)
+            .clip(RoundedCornerShape(19.dp))
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+    ) {
+        leading()
+        Spacer(Modifier.width(6.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

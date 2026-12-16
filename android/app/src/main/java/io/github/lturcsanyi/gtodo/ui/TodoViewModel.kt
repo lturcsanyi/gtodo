@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.LocalTime
 
 data class UiState(
     val settings: Settings = Settings(),
@@ -30,11 +32,15 @@ data class UiState(
     val events: List<TodoEvent> = emptyList(), // all tab calendars
     val hidden: Set<String> = emptySet(),      // event keys with a pending (undoable) write
     val currentTab: Long? = null,
+    val showDone: Boolean = false,               // listing the Done calendar instead of a tab
     val loaded: Boolean = false,
     val refreshing: Boolean = false,
 ) {
+    val listCalendarId: Long?
+        get() = if (showDone) settings.doneCalendarId else currentTab
+
     val visibleEvents: List<TodoEvent>
-        get() = events.filter { it.calendarId == currentTab && it.key !in hidden }
+        get() = events.filter { it.calendarId == listCalendarId && it.key !in hidden }
 }
 
 data class UiMessage(val text: String, val undoKey: String? = null)
@@ -66,7 +72,9 @@ class TodoViewModel(private val app: Application) : AndroidViewModel(app) {
         try {
             val (calendars, events) = withContext(Dispatchers.IO) {
                 val (from, to) = CalendarRepository.defaultRange()
-                repo.calendars() to repo.instances(settings.tabs.map { it.calendarId }, from, to)
+                // Done is loaded too, for the Done view.
+                val ids = settings.tabs.map { it.calendarId } + listOfNotNull(settings.doneCalendarId)
+                repo.calendars() to repo.instances(ids, from, to)
             }
             _state.update { it.copy(calendars = calendars, events = events, loaded = true) }
         } catch (e: CancellationException) {
@@ -79,12 +87,16 @@ class TodoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun selectTab(calendarId: Long) {
-        _state.update { it.copy(currentTab = calendarId) }
+        _state.update { it.copy(currentTab = calendarId, showDone = false) }
+    }
+
+    fun toggleDone() {
+        _state.update { it.copy(showDone = !it.showDone) }
     }
 
     fun refresh() {
         val s = _state.value
-        val tabIds = s.settings.tabs.map { it.calendarId }.toSet()
+        val tabIds = (s.settings.tabs.map { it.calendarId } + listOfNotNull(s.settings.doneCalendarId)).toSet()
         _state.update { it.copy(refreshing = true) }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repo.requestSync(s.calendars.filter { it.id in tabIds }) }
@@ -102,6 +114,35 @@ class TodoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun delete(event: TodoEvent) {
         schedule(event, "Deleted: ${event.displayTitle}", "Delete failed") { repo.delete(event) }
+    }
+
+    fun reschedule(event: TodoEvent, day: LocalDate) {
+        if (day == event.day) return
+        val label = dayLabel(day, LocalDate.now())
+        schedule(event, "Moved to $label: ${event.displayTitle}", "Reschedule failed") { repo.reschedule(event, day) }
+    }
+
+    // Done view: send the event back to a tab's calendar.
+    fun restore(event: TodoEvent, calendarId: Long) {
+        val name = _state.value.settings.tabs.firstOrNull { it.calendarId == calendarId }?.name ?: "tab"
+        schedule(event, "Restored to $name: ${event.displayTitle}", "Restore failed") { repo.moveTo(event, calendarId) }
+    }
+
+    // Quick add into the current tab. No undo: delete it if it was a mistake.
+    fun add(title: String, day: LocalDate, time: LocalTime?) {
+        val calendarId = _state.value.currentTab ?: return
+        AppScope.launch {
+            try {
+                repo.insert(calendarId, title, day, time)
+                TodoWidget.refreshAll(app)
+                _messages.tryEmit(UiMessage("Added: $title"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("gtodo", "Add failed", e)
+                _messages.tryEmit(UiMessage("Add failed: ${e.message}"))
+            }
+        }
     }
 
     // Hide now, write after the undo window.

@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
 
 data class Tab(val calendarId: Long, val name: String)
 
@@ -51,4 +52,13 @@ data class TodoEvent(
         get() = Instant.ofEpochMilli(begin)
             .atZone(if (allDay) ZoneOffset.UTC else ZoneId.systemDefault())
             .toLocalDate()
+
+    // begin/end moved to `target`, keeping the time of day and length
+    // (DST-safe: shifts by calendar days in the event's zone).
+    fun shiftedTo(target: LocalDate): Pair<Long, Long> {
+        val zone = if (allDay) ZoneOffset.UTC else ZoneId.systemDefault()
+        val days = ChronoUnit.DAYS.between(day, target)
+        fun shift(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).plusDays(days).toInstant().toEpochMilli()
+        return shift(begin) to shift(end)
+    }
 }

@@ -5,8 +5,13 @@ A personal productivity tool that treats your Google Calendar events as a todo l
 - Dense, Things-style list view (Today, Tomorrow, later days)
 - Bottom tab bar with one tab per calendar (up to 5, reorderable, with a default; the bar only appears when you have 2+)
 - Tap an event → opens it in Google Calendar
-- **Complete** → moves the event to your "Done" calendar (`events.move`)
-- **Delete** → removes the event (`events.delete`)
+- **Complete** → moves the event to your "Done" calendar (tap the circle or swipe right). Works on single instances of recurring events too.
+- **Delete** → removes the event (× or swipe left)
+- **Undo**: complete, delete, reschedule and restore wait ~4 s with an Undo toast before writing
+- **Quick add** (+): title, Today / Tomorrow / any date, optional time (no time = all day)
+- **Reschedule** (clock icon): Today / Tomorrow / Next Monday / pick a date; keeps the time of day
+- **Done view** (✓ in the top bar): completed events; tap the filled circle to restore one to the tab it came from
+- Opens instantly from a local copy of the last list (readable offline), then refreshes; also refreshes when you come back to the app
 - Installable as a PWA on Android (and desktop)
 - Pure HTML + JS, no build step, hosted on GitHub Pages
 
@@ -128,7 +133,8 @@ gtodo/
 ## 6. Notes & caveats
 
 - **Testing mode token lifetime**: refresh tokens issued in Testing mode expire after 7 days. You'll need to sign in again roughly weekly. To get longer-lived tokens, you'd have to put the app through Google's verification process.
-- **Recurring events**: when you complete a single instance of a recurring event, `events.move` may behave unexpectedly (it acts on series, not instances). For recurring events, Complete will likely error out — Delete works on the single instance because we list events with `singleEvents=true`.
+- **Recurring events**: `events.move` acts on a whole series, so completing one instance instead copies it into Done and cancels that instance (same as the Android app). The copy has a new id and no reminders or attendees. Delete and reschedule act on the single instance.
+- **Restore** sends an event back to the tab it was completed from (the PWA stamps the tab in the event's private extended properties). Events completed before this, or by the Android app, ask which tab.
 - **Time zones**: events are rendered in your browser's local time zone.
 - **Optional automation**: [`apps-script/`](apps-script/) holds a standalone Google Apps Script that runs nightly *as you* and rolls unfinished todos in a chosen calendar forward to the next day, so overdue items don't get buried. It runs server-side on a schedule (the PWA can't — it only runs while open) and isn't affected by the 7-day token expiry. See [its README](apps-script/README.md) to set up.
 - The OAuth Client ID is a **public** identifier — even if you commit it, it's not a secret. The app keeps it in localStorage just to avoid polluting the repo.
@@ -152,6 +158,9 @@ The release build is signed with the debug key (fine for sideloading, not for Pl
 Differences from the PWA:
 - **Complete** = copy the event into the Done calendar + remove this instance (Android can't move events between calendars). The copy has a new id, no reminders, no attendees. Works on single instances of recurring events too.
 - **Delete** and Complete wait ~4 s with an **Undo** snackbar before writing. Swipe right = complete, swipe left = delete.
+- **Quick add**: the + button adds to the current tab.
+- **Reschedule**: long-press a row. One instance of a recurring event is copied to the new day (no reminders on the copy) and the instance is cancelled.
+- **Done view**: menu → Done. Tap the filled circle to pick the tab to restore to; swipe right restores to the tab you opened Done from.
 - **Row tap** opens the event in your default calendar app (choose it once with "Always").
 - Settings are separate from the PWA (local calendar ids); set tabs again on first run. Only calendars with sync on appear.
 - **Widget**: overdue + today for one tab (default tab, or pick via "Reconfigure"). Tapping the circle completes immediately, without undo.

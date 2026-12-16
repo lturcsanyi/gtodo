@@ -6,8 +6,9 @@
  * to TOMORROW, preserving the time of day (timed) or all-day-ness (all-day).
  */
 
-// Same value gtodo stores as `importantCalendarId`.
-// Google Calendar → Settings → <calendar> → "Integrate calendar" → Calendar ID.
+// The calendarId of the gtodo tab to roll forward (one of `tabs[].calendarId`
+// in gtodo's settings). Find it in Google Calendar → Settings → <calendar> →
+// "Integrate calendar" → Calendar ID.
 const IMPORTANT_CAL_ID = 'PASTE_IMPORTANT_CALENDAR_ID_HERE';
 
 const DAY_MS = 24 * 60 * 60 * 1000;

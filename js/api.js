@@ -3,7 +3,7 @@
 (function () {
   const BASE = 'https://www.googleapis.com/calendar/v3';
 
-  async function call(path, opts = {}) {
+  async function call(path, opts = {}, retried = false) {
     const token = await Auth.ensureToken();
     const url = path.startsWith('http') ? path : BASE + path;
     const res = await fetch(url, {
@@ -14,6 +14,11 @@
         ...(opts.headers || {}),
       },
     });
+    // Token revoked or expired early: get a fresh one and retry once.
+    if (res.status === 401 && !retried) {
+      Auth.invalidate();
+      return call(path, opts, true);
+    }
     if (res.status === 204) return null;
     const text = await res.text();
     if (!res.ok) {
@@ -36,6 +41,10 @@
     }));
   }
 
+  // Only what the list, reschedule and restore need (keeps the payload and the
+  // localStorage cache small). complete() re-reads the full event when it copies.
+  const LIST_FIELDS = 'nextPageToken,items(id,summary,start,end,colorId,htmlLink,recurringEventId,extendedProperties)';
+
   // List events from a single calendar, between two ISO timestamps. Paginates fully.
   async function listEventsForCalendar(calendarId, timeMin, timeMax) {
     const items = [];
@@ -46,7 +55,8 @@
         timeMax,
         singleEvents: 'true',
         orderBy: 'startTime',
-        maxResults: '250',
+        maxResults: '2500',
+        fields: LIST_FIELDS,
       });
       if (pageToken) params.set('pageToken', pageToken);
       const data = await call(`/calendars/${encodeURIComponent(calendarId)}/events?${params}`);
@@ -64,6 +74,7 @@
     const timeMin = new Date(now.getTime() - daysBefore * 24 * 60 * 60 * 1000).toISOString();
     const timeMax = new Date(now.getTime() + daysAhead  * 24 * 60 * 60 * 1000).toISOString();
     console.log(`[gtodo] fetching events: ${timeMin}  →  ${timeMax}  across ${calendarIds.length} calendar(s)`);
+    const errors = [];
     const results = await Promise.all(
       calendarIds.map(async id => {
         try {
@@ -72,10 +83,16 @@
           return items;
         } catch (err) {
           console.warn('[gtodo] Failed to load calendar', id, err);
+          errors.push(err);
           return [];
         }
       })
     );
+    // One bad calendar shouldn't blank the list, but a sign-in problem or a
+    // total failure (offline) must surface — an empty result would wipe the cache.
+    const authErr = errors.find(e => e.authRequired);
+    if (authErr) throw authErr;
+    if (calendarIds.length && errors.length === calendarIds.length) throw errors[0];
     const all = results.flat();
     console.log(`[gtodo] total: ${all.length} events`);
     all.sort((a, b) => {
@@ -92,17 +109,78 @@
     return await call('/colors');
   }
 
+  function eventPath(calId, eventId) {
+    return `/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`;
+  }
+
   // Move an event to a different calendar.
   async function moveEvent(srcCalId, eventId, destCalId) {
-    const url = `/calendars/${encodeURIComponent(srcCalId)}/events/${encodeURIComponent(eventId)}/move?destination=${encodeURIComponent(destCalId)}`;
-    return await call(url, { method: 'POST' });
+    return await call(`${eventPath(srcCalId, eventId)}/move?destination=${encodeURIComponent(destCalId)}`, { method: 'POST' });
   }
 
-  // Delete an event.
+  // Delete an event. On a recurring instance id this cancels just that instance.
   async function deleteEvent(calId, eventId) {
-    const url = `/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`;
-    return await call(url, { method: 'DELETE' });
+    return await call(eventPath(calId, eventId), { method: 'DELETE' });
   }
 
-  window.Api = { listCalendars, listEvents, getColors, moveEvent, deleteEvent };
+  async function getEvent(calId, eventId) {
+    return await call(eventPath(calId, eventId));
+  }
+
+  async function insertEvent(calId, body) {
+    return await call(`/calendars/${encodeURIComponent(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
+  }
+
+  // Partial update. On a recurring instance id this changes just that instance.
+  async function patchEvent(calId, eventId, body) {
+    return await call(eventPath(calId, eventId), { method: 'PATCH', body: JSON.stringify(body) });
+  }
+
+  // Move one event to another calendar. `events.move` acts on a whole series,
+  // so a recurring instance is copied to `destCalId` and then cancelled at the
+  // source (same trick as the Android app). `privateProps` are merged into
+  // extendedProperties.private of the result (complete stamps the origin tab
+  // there so "restore" knows where to send it back).
+  async function relocateEvent(srcCalId, event, destCalId, privateProps = {}) {
+    if (event.recurringEventId) {
+      const src = await getEvent(srcCalId, event.id);
+      const copy = await insertEvent(destCalId, {
+        summary: src.summary,
+        description: src.description,
+        location: src.location,
+        colorId: src.colorId,
+        transparency: src.transparency,
+        visibility: src.visibility,
+        start: src.start,
+        end: src.end,
+        extendedProperties: {
+          private: { ...((src.extendedProperties || {}).private || {}), ...privateProps },
+        },
+        reminders: { useDefault: false }, // no reminders on finished todos
+      });
+      try {
+        await deleteEvent(srcCalId, event.id);
+      } catch (err) {
+        // Don't leave a duplicate behind.
+        await deleteEvent(destCalId, copy.id).catch(() => {});
+        throw err;
+      }
+      return copy;
+    }
+    if (Object.keys(privateProps).length) {
+      // Best effort: losing the stamp only means restore asks for the tab.
+      try {
+        await patchEvent(srcCalId, event.id, { extendedProperties: { private: privateProps } });
+      } catch (err) {
+        if (err.authRequired) throw err;
+        console.warn('[gtodo] could not stamp event before move', err);
+      }
+    }
+    return await moveEvent(srcCalId, event.id, destCalId);
+  }
+
+  window.Api = {
+    listCalendars, listEvents, getColors,
+    moveEvent, deleteEvent, getEvent, insertEvent, patchEvent, relocateEvent,
+  };
 })();
