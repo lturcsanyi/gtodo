@@ -21,3 +21,6 @@ js/config.local.js
 
 # Claude Code per-user settings (shared config lives in .claude/settings.json)
 .claude/settings.local.json
+# PWA smoke test (test/): dependencies and screenshots
+test/node_modules/
+test/out/

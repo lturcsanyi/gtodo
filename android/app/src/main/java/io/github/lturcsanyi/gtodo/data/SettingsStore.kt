@@ -68,6 +68,7 @@ object SettingsStore {
                 tabs = tabs,
                 defaultCalendarId = o.optLongOrNull("defaultCalendarId"),
                 doneCalendarId = o.optLongOrNull("doneCalendarId"),
+                historyDays = o.optLongOrNull("historyDays")?.toInt(),
             )
         } catch (e: Exception) {
             Settings()
@@ -80,6 +81,7 @@ object SettingsStore {
         })
         s.defaultCalendarId?.let { put("defaultCalendarId", it) }
         s.doneCalendarId?.let { put("doneCalendarId", it) }
+        s.historyDays?.let { put("historyDays", it) }
     }.toString()
 
     private fun JSONObject.optLongOrNull(name: String): Long? =

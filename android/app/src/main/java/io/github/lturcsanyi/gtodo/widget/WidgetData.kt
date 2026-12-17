@@ -7,7 +7,6 @@ import io.github.lturcsanyi.gtodo.data.TodoEvent
 import io.github.lturcsanyi.gtodo.hasCalendarPermission
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.concurrent.TimeUnit
 
 sealed interface WidgetData {
     data object NoPermission : WidgetData
@@ -36,7 +35,7 @@ sealed interface WidgetData {
             // +1 day of slack: all-day events are UTC-based, the filter below uses `day`.
             val to = today.plusDays(3).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val events = CalendarRepository(context)
-                .instances(listOf(calendarId), now - TimeUnit.DAYS.toMillis(1000), to)
+                .instances(listOf(calendarId), CalendarRepository.range(settings.historyDays, now).first, to)
             return Ready(
                 tabName = tab.name,
                 items = events.filter { it.day <= today },

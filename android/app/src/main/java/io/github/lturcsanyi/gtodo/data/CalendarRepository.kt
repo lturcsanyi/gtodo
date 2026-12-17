@@ -14,6 +14,7 @@ import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
 import android.provider.CalendarContract.Instances
+import android.provider.CalendarContract.Reminders
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -99,14 +100,21 @@ class CalendarRepository(context: Context) {
         return events.sortedWith(compareBy<TodoEvent>({ it.day }, { !it.allDay }, { it.begin }))
     }
 
-    fun complete(event: TodoEvent, doneCalendarId: Long) = moveTo(event, doneCalendarId)
+    // Title search across all history (same 365 days ahead as the lists). Filtered
+    // here, not with SQL LIKE: LIKE doesn't ignore case for accented letters (É, Ő).
+    fun search(calendarIds: Collection<Long>, query: String): List<TodoEvent> =
+        instances(calendarIds, 0, range(null).second).filter { it.title.contains(query, ignoreCase = true) }
+
+    // A finished todo needs no reminders.
+    fun complete(event: TodoEvent, doneCalendarId: Long) = moveTo(event, doneCalendarId, keepReminders = false)
 
     // Android can't move an event between calendars, so "move" = insert a copy
     // into `calendarId` + remove this instance, in one batch. Used by complete
-    // (tab → Done) and restore (Done → tab).
-    fun moveTo(event: TodoEvent, calendarId: Long) {
+    // (tab → Done), restore (Done → tab) and move (tab → tab).
+    fun moveTo(event: TodoEvent, calendarId: Long, keepReminders: Boolean = true) {
         val src = readEvent(event.eventId) ?: error("Event not found")
-        val ops = arrayListOf(insertCopyOp(src, event, calendarId, event.begin, event.end))
+        val reminders = if (keepReminders) readReminders(event.eventId) else emptyList()
+        val ops = ArrayList(insertCopyOps(src, event, calendarId, event.begin, event.end, reminders))
         ops += removeOps(event, src)
         resolver.applyBatch(CalendarContract.AUTHORITY, ops)
     }
@@ -117,8 +125,9 @@ class CalendarRepository(context: Context) {
         val (begin, end) = event.shiftedTo(day)
         val ops = if (src.isRecurring) {
             // One instance of a series: copy it to the new time, cancel this one
-            // (same as complete). ⚠ The copy has no reminders.
-            arrayListOf(insertCopyOp(src, event, event.calendarId, begin, end)).apply { addAll(removeOps(event, src)) }
+            // (same as complete).
+            ArrayList(insertCopyOps(src, event, event.calendarId, begin, end, readReminders(event.eventId)))
+                .apply { addAll(removeOps(event, src)) }
         } else {
             // Plain event or an existing exception: change its times in place.
             val update = ContentProviderOperation.newUpdate(ContentUris.withAppendedId(Events.CONTENT_URI, event.eventId))
@@ -128,6 +137,24 @@ class CalendarRepository(context: Context) {
             arrayListOf(update.build())
         }
         resolver.applyBatch(CalendarContract.AUTHORITY, ops)
+    }
+
+    // New title for this instance only: a plain event or an existing exception
+    // changes in place; one instance of a series gets an exception.
+    fun rename(event: TodoEvent, title: String) {
+        val src = readEvent(event.eventId) ?: error("Event not found")
+        if (src.isRecurring) {
+            val values = ContentValues().apply {
+                put(Events.ORIGINAL_INSTANCE_TIME, event.begin)
+                put(Events.TITLE, title)
+            }
+            resolver.insert(ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, event.eventId), values)
+                ?: error("Rename failed")
+        } else {
+            val values = ContentValues().apply { put(Events.TITLE, title) }
+            val uri = ContentUris.withAppendedId(Events.CONTENT_URI, event.eventId)
+            if (resolver.update(uri, values, null, null) == 0) error("Rename failed")
+        }
     }
 
     // New todo: all-day when `time` is null, else 30 minutes from `time`.
@@ -153,8 +180,17 @@ class CalendarRepository(context: Context) {
         resolver.insert(Events.CONTENT_URI, values) ?: error("Insert failed")
     }
 
-    // A standalone copy of this instance in `calendarId` at [begin, end).
-    private fun insertCopyOp(src: EventRow, event: TodoEvent, calendarId: Long, begin: Long, end: Long): ContentProviderOperation {
+    // A standalone copy of this instance in `calendarId` at [begin, end), with
+    // `reminders`. Must come first in its batch: the reminder rows refer back
+    // to op 0 for their event id.
+    private fun insertCopyOps(
+        src: EventRow,
+        event: TodoEvent,
+        calendarId: Long,
+        begin: Long,
+        end: Long,
+        reminders: List<ReminderRow>,
+    ): List<ContentProviderOperation> {
         val copy = ContentValues().apply {
             put(Events.CALENDAR_ID, calendarId)
             put(Events.TITLE, src.title)
@@ -164,11 +200,27 @@ class CalendarRepository(context: Context) {
             put(Events.DTEND, end)
             put(Events.ALL_DAY, if (event.allDay) 1 else 0)
             put(Events.EVENT_TIMEZONE, if (event.allDay) "UTC" else src.timeZone ?: TimeZone.getDefault().id)
-            // No reminders on finished todos.
-            put(Events.HAS_ALARM, 0)
+            put(Events.HAS_ALARM, if (reminders.isEmpty()) 0 else 1)
         }
-        return ContentProviderOperation.newInsert(Events.CONTENT_URI).withValues(copy).build()
+        return listOf(ContentProviderOperation.newInsert(Events.CONTENT_URI).withValues(copy).build()) +
+            reminders.map { r ->
+                ContentProviderOperation.newInsert(Reminders.CONTENT_URI)
+                    .withValueBackReference(Reminders.EVENT_ID, 0)
+                    .withValue(Reminders.MINUTES, r.minutes)
+                    .withValue(Reminders.METHOD, r.method)
+                    .build()
+            }
     }
+
+    private class ReminderRow(val minutes: Int, val method: Int)
+
+    private fun readReminders(eventId: Long): List<ReminderRow> =
+        resolver.query(
+            Reminders.CONTENT_URI, arrayOf(Reminders.MINUTES, Reminders.METHOD),
+            "${Reminders.EVENT_ID} = ?", arrayOf(eventId.toString()), null,
+        )?.use { c ->
+            buildList { while (c.moveToNext()) add(ReminderRow(c.getInt(0), c.getInt(1))) }
+        } ?: emptyList()
 
     fun delete(event: TodoEvent) {
         val src = readEvent(event.eventId) ?: return
@@ -259,8 +311,9 @@ class CalendarRepository(context: Context) {
     }
 
     companion object {
-        // Same wide window as the PWA: the app is also a history viewer.
-        fun defaultRange(now: Long = System.currentTimeMillis()): Pair<Long, Long> =
-            (now - TimeUnit.DAYS.toMillis(1000)) to (now + TimeUnit.DAYS.toMillis(365))
+        // Same window as the PWA: `historyDays` back (null = all history), 365 days ahead.
+        fun range(historyDays: Int?, now: Long = System.currentTimeMillis()): Pair<Long, Long> =
+            (historyDays?.let { now - TimeUnit.DAYS.toMillis(it.toLong()) } ?: 0L) to
+                (now + TimeUnit.DAYS.toMillis(365))
     }
 }

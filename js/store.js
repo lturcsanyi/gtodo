@@ -8,6 +8,7 @@
     tabs: [],                // ordered [{ calendarId, name }], one tab per calendar (1..5)
     defaultCalendarId: '',   // calendarId of the tab shown on load; must be one of `tabs`
     doneCalendarId: '',      // id of calendar that "Complete" moves to
+    historyDays: null,       // how far back lists go: 365, 1095, or null = all history
   };
 
   const MAX_TABS = 5;

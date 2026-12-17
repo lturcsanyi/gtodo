@@ -27,7 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.LocalDate
@@ -124,11 +126,13 @@ fun AddTodoDialog(tabName: String, onAdd: (String, LocalDate, LocalTime?) -> Uni
                     )
                 }
             }
+            // Inside the dialog's own composition: from outside it can run before
+            // the field exists ("FocusRequester is not initialized" crash).
+            LaunchedEffect(Unit) { focus.requestFocus() }
         },
         confirmButton = { TextButton(onClick = ::submit, enabled = title.isNotBlank()) { Text("Add") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
-    LaunchedEffect(Unit) { focus.requestFocus() }
 
     if (pickDay) {
         DayPickerDialog(initial = day, onPick = { day = it; pickDay = false }, onDismiss = { pickDay = false })
@@ -137,4 +141,37 @@ fun AddTodoDialog(tabName: String, onAdd: (String, LocalDate, LocalTime?) -> Uni
         val initial = time ?: LocalTime.now().plusHours(1).withMinute(0)
         TimeOfDayDialog(initial = initial, onPick = { time = it; pickTime = false }, onDismiss = { pickTime = false })
     }
+}
+
+// Rename a todo; the current title starts selected, so typing replaces it.
+@Composable
+fun EditTitleDialog(initial: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
+    val focus = remember { FocusRequester() }
+
+    fun submit() {
+        val t = value.text.trim()
+        if (t.isNotEmpty()) onSave(t)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit title") },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+            LaunchedEffect(Unit) { focus.requestFocus() } // inside the dialog: see AddTodoDialog
+        },
+        confirmButton = { TextButton(onClick = ::submit, enabled = value.text.isNotBlank()) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

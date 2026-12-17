@@ -14,6 +14,10 @@
   let doneEvents = null; // Done calendar events; null = not loaded yet / stale
   let lastFetchAt = 0;
   let renderedDay = ''; // dayKey of "today" at the last render, to notice midnight
+  let searchQuery = null; // search box text; null = not searching
+  let searchResults = null; // matches across tabs + Done; null = none yet
+  let searchSeq = 0; // drops answers to outdated searches
+  let searchTimer = null;
 
   // Writes waiting out their undo window, by eventKey. Meanwhile `overrides`
   // hides the event (null) or shows its new version, also across refreshes.
@@ -25,7 +29,7 @@
   }
 
   function titleOf(e) {
-    return e.summary || '(no title)';
+    return UI.displayTitle(e);
   }
 
   // Per-event color: event.colorId wins, else the source calendar's color.
@@ -44,6 +48,10 @@
     refreshBtn: document.getElementById('refresh-btn'),
     todayBtn: document.getElementById('today-btn'),
     doneBtn: document.getElementById('done-btn'),
+    searchBtn: document.getElementById('search-btn'),
+    searchBar: document.getElementById('search-bar'),
+    searchInput: document.getElementById('search-input'),
+    searchClose: document.getElementById('search-close'),
     settingsBtn: document.getElementById('settings-btn'),
     viewList: document.getElementById('view-list'),
     eventList: document.getElementById('event-list'),
@@ -60,6 +68,12 @@
     addDate: document.getElementById('add-date'),
     addTime: document.getElementById('add-time'),
     addCancel: document.getElementById('add-cancel'),
+
+    // edit title
+    editDialog: document.getElementById('edit-dialog'),
+    editForm: document.getElementById('edit-form'),
+    editTitle: document.getElementById('edit-title'),
+    editCancel: document.getElementById('edit-cancel'),
 
     // onboarding
     clientIdInput: document.getElementById('client-id-input'),
@@ -81,6 +95,7 @@
     settingsTabs: document.getElementById('settings-tabs'),
     settingsAddTab: document.getElementById('settings-add-tab'),
     settingsDoneSelect: document.getElementById('settings-done-select'),
+    settingsHistory: document.getElementById('settings-history'),
     settingsClientId: document.getElementById('settings-client-id'),
     settingsClientIdSave: document.getElementById('settings-client-id-save'),
     accountInfo: document.getElementById('account-info'),
@@ -194,10 +209,10 @@
       // Fetch events, calendars, and the color palette in parallel.
       // Calendars + palette are needed to resolve per-event colors for the row accent.
       const [events, , , done] = await Promise.all([
-        Api.listEvents(idsToFetch),
+        Api.listEvents(idsToFetch, { daysBefore: settings.historyDays }),
         refreshCalendarList(),
         colorsCache ? Promise.resolve(colorsCache) : Api.getColors().then(c => { colorsCache = c; return c; }),
-        doneMode ? Api.listEvents([settings.doneCalendarId]) : Promise.resolve(null),
+        doneMode ? Api.listEvents([settings.doneCalendarId], { daysBefore: settings.historyDays }) : Promise.resolve(null),
       ]);
       eventsCache = events;
       doneEvents = done;
@@ -251,13 +266,37 @@
       const label = document.createElement('span');
       label.className = 'tab-label';
       label.textContent = t.name || t.calendarId;
-      btn.append(dot, label);
+      const badge = document.createElement('span');
+      badge.className = 'tab-badge hidden';
+      btn.append(dot, label, badge);
       els.tabbar.appendChild(btn);
     }
     // A single-tab bar adds nothing; only show it once there's a choice.
     const visible = tabs.length >= 2;
     els.tabbar.classList.toggle('hidden', !visible);
     document.body.classList.toggle('has-tabbar', visible);
+  }
+
+  // Per-tab count of todos due today or overdue; red when any is overdue.
+  function updateTabBadges() {
+    const todayKey = UI.dayKey(new Date());
+    const counts = new Map(); // calendarId → { due, overdue }
+    for (const e of applyOverrides(eventsCache)) {
+      const key = UI.dayKey(UI.eventStartDate(e));
+      if (key > todayKey) continue;
+      const c = counts.get(e._calendarId) || { due: 0, overdue: 0 };
+      c.due++;
+      if (key < todayKey) c.overdue++;
+      counts.set(e._calendarId, c);
+    }
+    els.tabbar.querySelectorAll('.tab').forEach(t => {
+      const c = counts.get(t.dataset.tab);
+      const badge = t.querySelector('.tab-badge');
+      badge.textContent = c ? String(c.due) : '';
+      badge.classList.toggle('hidden', !c);
+      badge.classList.toggle('overdue', !!c && c.overdue > 0);
+      t.title = c ? `${c.overdue} overdue, ${c.due - c.overdue} today` : '';
+    });
   }
 
   function applyOverrides(list) {
@@ -273,6 +312,7 @@
   // `scroll`: jump to today (first render, tab switch). Otherwise keep the
   // scroll position, so refreshes and actions don't lose your place.
   function renderCurrentTab({ scroll = false } = {}) {
+    if (searchQuery !== null) return renderSearch({ scroll });
     const source = doneMode ? (doneEvents || []) : eventsCache.filter(e => e._calendarId === currentTab);
     const list = applyOverrides(source);
     const y = window.scrollY;
@@ -280,7 +320,7 @@
       mode: doneMode ? 'done' : 'todo',
       onComplete: doneMode ? handleRestore : handleComplete,
       onDelete: handleDelete,
-      onSnooze: handleSnooze,
+      onMore: handleMore,
       colorFor,
     });
     els.emptyMsg.textContent = doneMode
@@ -288,6 +328,7 @@
       : 'No events. ✨';
     els.emptyMsg.classList.toggle('hidden', list.length > 0);
     els.tabbar.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', !doneMode && t.dataset.tab === currentTab));
+    updateTabBadges();
     els.doneBtn.classList.toggle('active', doneMode);
     els.appTitle.textContent = doneMode ? 'Done' : 'gtodo';
     els.addBtn.classList.toggle('hidden', doneMode);
@@ -295,6 +336,67 @@
     if (scroll) scrollToToday('auto');
     else window.scrollTo(0, y);
     observeTodayAnchor();
+  }
+
+  // ---- Search (tabs + Done, all history; Google's full-text search) ----
+
+  function renderSearch({ scroll }) {
+    const settings = Store.load();
+    const names = new Map(settings.tabs.map(t => [t.calendarId, t.name]));
+    const isDone = (e) => e._calendarId === settings.doneCalendarId;
+    const y = window.scrollY;
+    UI.renderEventList(els.eventList, searchResults || [], {
+      mode: 'search',
+      colorFor,
+      isDone,
+      labelFor: (e) => (isDone(e) ? 'Done' : names.get(e._calendarId) || ''),
+    });
+    const short = searchQuery.trim().length < 2;
+    els.emptyMsg.textContent = short ? 'Type at least 2 letters.' : searchResults === null ? 'Searching…' : 'No matches.';
+    els.emptyMsg.classList.toggle('hidden', !short && !!searchResults && searchResults.length > 0);
+    els.addBtn.classList.add('hidden');
+    els.tabbar.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    updateTabBadges();
+    if (scroll) scrollToToday('auto');
+    else window.scrollTo(0, y);
+    observeTodayAnchor();
+  }
+
+  function openSearch() {
+    if (searchQuery !== null) return;
+    searchQuery = '';
+    searchResults = null;
+    els.searchInput.value = '';
+    document.body.classList.add('searching');
+    renderCurrentTab({ scroll: true });
+    els.searchInput.focus();
+  }
+
+  // Leaves search mode; the caller renders what comes next.
+  function closeSearch() {
+    if (searchQuery === null) return;
+    searchQuery = null;
+    searchResults = null;
+    searchSeq++;
+    clearTimeout(searchTimer);
+    document.body.classList.remove('searching');
+  }
+
+  async function runSearch() {
+    clearTimeout(searchTimer);
+    const seq = ++searchSeq;
+    const q = searchQuery.trim();
+    if (q.length < 2) return;
+    const settings = Store.load();
+    const ids = [...new Set([...settings.tabs.map(t => t.calendarId), settings.doneCalendarId].filter(Boolean))];
+    try {
+      const results = await Api.listEvents(ids, { q });
+      if (seq !== searchSeq) return;
+      searchResults = results;
+      renderCurrentTab({ scroll: true });
+    } catch (err) {
+      if (seq === searchSeq) handleError('Search failed', err);
+    }
   }
 
   function removeFromCaches(event) {
@@ -370,7 +472,7 @@
     animateOut(rowEl, true, () => schedule(event, {
       text: `Done: ${titleOf(event)}`,
       failText: 'Complete failed',
-      write: () => Api.relocateEvent(from, event, settings.doneCalendarId, { [FROM_PROP]: from }),
+      write: () => Api.relocateEvent(from, event, settings.doneCalendarId, { privateProps: { [FROM_PROP]: from }, finished: true }),
       onSuccess: () => {
         removeFromCaches(event);
         doneEvents = null; // reload the Done view next time it opens
@@ -401,20 +503,36 @@
     });
   }
 
-  function handleSnooze(event) {
+  // ⋯ on a row: reschedule, move to another tab, edit the title.
+  function handleMore(event) {
+    const settings = Store.load();
     const today = UI.startOfDay(new Date());
     const current = UI.dayKey(UI.eventStartDate(event));
     // Next Monday, or a week from today when today is Monday.
     const toMonday = ((8 - today.getDay()) % 7) || 7;
-    const options = [
+    const days = [
       { label: 'Today', day: today },
       { label: 'Tomorrow', day: UI.addDays(today, 1) },
       { label: 'Next Monday', day: UI.addDays(today, toMonday) },
     ].filter(o => UI.dayKey(o.day) !== current);
-    UI.actionSheet(`Reschedule "${titleOf(event)}"`, [
-      ...options.map(o => ({ label: o.label, onClick: () => reschedule(event, o.day) })),
+    const otherTabs = settings.tabs.filter(t => t.calendarId !== event._calendarId);
+    const actions = [
+      { section: 'Reschedule' },
+      ...days.map(o => ({ label: o.label, onClick: () => reschedule(event, o.day) })),
       { label: 'Pick a date…', date: true, onPick: (value) => reschedule(event, UI.parseDay(value)) },
-    ]);
+    ];
+    if (otherTabs.length) {
+      actions.push({ section: 'Move to' }, ...otherTabs.map(t => ({
+        label: t.name,
+        onClick: () => sendToTab(event, t.calendarId, { verb: 'Moved', failText: 'Move failed' }),
+      })));
+    }
+    actions.push({ section: 'More' }, { label: 'Edit title…', onClick: () => openEdit(event) });
+    // A link todo's row opens the link, so the event itself is reached from here.
+    if (UI.linkIn(event.summary) && event.htmlLink) {
+      actions.push({ label: 'Open in Google Calendar', onClick: () => window.open(event.htmlLink, '_blank', 'noopener') });
+    }
+    UI.actionSheet(titleOf(event), actions);
   }
 
   // Done view: send the event back to the tab it was completed from (stamped
@@ -431,12 +549,16 @@
   }
 
   function restoreTo(event, calendarId) {
-    const settings = Store.load();
-    const tab = settings.tabs.find(t => t.calendarId === calendarId);
+    sendToTab(event, calendarId, { verb: 'Restored', failText: 'Restore failed' });
+  }
+
+  // Move the event into a tab's calendar: between tabs, or back from Done.
+  function sendToTab(event, calendarId, { verb, failText }) {
+    const tab = Store.load().tabs.find(t => t.calendarId === calendarId);
     haptic();
     schedule(event, {
-      text: `Restored to ${tab ? tab.name : 'tab'}: ${titleOf(event)}`,
-      failText: 'Restore failed',
+      text: `${verb} to ${tab ? tab.name : 'tab'}: ${titleOf(event)}`,
+      failText,
       write: () => Api.relocateEvent(event._calendarId, event, calendarId),
       onSuccess: (res) => {
         removeFromCaches(event);
@@ -451,7 +573,8 @@
     renderCurrentTab({ scroll: true });
     if (!on || doneEvents !== null) return;
     try {
-      doneEvents = await Api.listEvents([Store.load().doneCalendarId]);
+      const settings = Store.load();
+      doneEvents = await Api.listEvents([settings.doneCalendarId], { daysBefore: settings.historyDays });
       if (doneMode) renderCurrentTab({ scroll: true });
     } catch (err) {
       handleError('Could not load Done', err);
@@ -493,6 +616,35 @@
     } catch (err) {
       handleError(`Could not add "${summary}"`, err);
     }
+  }
+
+  // ---- Edit title ----
+
+  let editing = null; // the event the edit dialog renames
+
+  function openEdit(event) {
+    editing = event;
+    els.editTitle.value = event.summary || '';
+    els.editDialog.showModal();
+    els.editTitle.focus();
+    els.editTitle.select();
+  }
+
+  function submitEdit() {
+    const event = editing;
+    const summary = els.editTitle.value.trim();
+    editing = null;
+    els.editDialog.close();
+    if (!event || !summary || summary === event.summary) return;
+    const updated = { ...event, summary };
+    haptic();
+    schedule(event, {
+      text: `Renamed: ${titleOf(updated)}`,
+      failText: 'Rename failed',
+      replacement: updated,
+      write: () => Api.patchEvent(event._calendarId, event.id, { summary }),
+      onSuccess: (res) => replaceInCache(event, slim({ ...res, _calendarId: event._calendarId })),
+    });
   }
 
   // ---- Calendars + settings ----
@@ -543,6 +695,7 @@
   async function openSettings() {
     const settings = Store.load();
     els.settingsClientId.value = settings.clientId;
+    els.settingsHistory.value = settings.historyDays ? String(settings.historyDays) : '';
     if (Auth.isSignedIn()) {
       const email = Auth.getEmail();
       els.accountInfo.textContent = email ? `Signed in as ${email}` : 'Signed in.';
@@ -603,6 +756,33 @@
   els.todayBtn.addEventListener('click', () => scrollToToday('smooth'));
   els.todayChip.addEventListener('click', () => scrollToToday('smooth'));
   els.doneBtn.addEventListener('click', () => setDoneMode(!doneMode));
+  els.searchBtn.addEventListener('click', openSearch);
+  els.searchClose.addEventListener('click', () => {
+    closeSearch();
+    renderCurrentTab({ scroll: true });
+  });
+  // Typing: keep the last results until new ones arrive.
+  els.searchInput.addEventListener('input', () => {
+    searchQuery = els.searchInput.value;
+    clearTimeout(searchTimer);
+    if (searchQuery.trim().length < 2) {
+      searchSeq++;
+      searchResults = null;
+      renderCurrentTab();
+      return;
+    }
+    searchTimer = setTimeout(runSearch, 300);
+  });
+  els.searchBar.addEventListener('submit', (e) => {
+    e.preventDefault();
+    els.searchInput.blur(); // hides the keyboard
+    runSearch();
+  });
+  els.searchInput.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    closeSearch();
+    renderCurrentTab({ scroll: true });
+  });
   els.settingsBtn.addEventListener('click', () => openSettings());
   els.settingsClose.addEventListener('click', closeSettings);
   els.settingsDrawer.addEventListener('click', (e) => {
@@ -613,8 +793,10 @@
     const doneCalendarId = els.settingsDoneSelect.value;
     const result = collectTabs(els.settingsTabs, doneCalendarId);
     if (!result) return;
-    if (doneCalendarId !== Store.load().doneCalendarId) doneEvents = null;
-    Store.patch({ tabs: result.tabs, defaultCalendarId: result.defaultCalendarId, doneCalendarId });
+    const historyDays = els.settingsHistory.value ? Number(els.settingsHistory.value) : null;
+    const prev = Store.load();
+    if (doneCalendarId !== prev.doneCalendarId || historyDays !== prev.historyDays) doneEvents = null;
+    Store.patch({ tabs: result.tabs, defaultCalendarId: result.defaultCalendarId, doneCalendarId, historyDays });
     closeSettings();
     await loadAndRender({ scroll: true });
   });
@@ -623,7 +805,8 @@
     const btn = e.target.closest('.tab');
     if (!btn) return;
     const next = btn.dataset.tab;
-    if (next === currentTab && !doneMode) return;
+    if (next === currentTab && !doneMode && searchQuery === null) return;
+    closeSearch();
     currentTab = next;
     doneMode = false;
     renderCurrentTab({ scroll: true });
@@ -637,6 +820,12 @@
     submitAdd();
   });
   els.addDate.addEventListener('change', syncAddChips);
+  els.editCancel.addEventListener('click', () => els.editDialog.close());
+  els.editDialog.addEventListener('click', (e) => { if (e.target === els.editDialog) els.editDialog.close(); });
+  els.editForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitEdit();
+  });
   els.addForm.querySelectorAll('.chip[data-offset]').forEach(chip => {
     chip.addEventListener('click', () => {
       els.addDate.value = UI.dayKey(UI.addDays(new Date(), Number(chip.dataset.offset)));

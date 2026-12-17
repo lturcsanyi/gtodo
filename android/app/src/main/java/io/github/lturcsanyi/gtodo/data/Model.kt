@@ -12,6 +12,7 @@ data class Settings(
     val tabs: List<Tab> = emptyList(),  // ordered, 1..MAX_TABS
     val defaultCalendarId: Long? = null, // tab shown on cold start
     val doneCalendarId: Long? = null,    // "Complete" copies the event here
+    val historyDays: Int? = null,        // how far back the lists go; null = all history
 ) {
     val isComplete: Boolean get() = tabs.isNotEmpty() && doneCalendarId != null
 

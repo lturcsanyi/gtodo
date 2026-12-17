@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.CalendarContract
 import android.widget.Toast
 
@@ -20,5 +21,14 @@ fun Context.openEvent(event: TodoEvent) {
         startActivity(eventViewIntent(event.eventId, event.begin, event.end))
     } catch (e: ActivityNotFoundException) {
         Toast.makeText(this, "No calendar app can open this event", Toast.LENGTH_SHORT).show()
+    }
+}
+
+// A link todo's URL: browser, or the app that owns the link (Instagram, …).
+fun Context.openLink(url: String) {
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(this, "No app can open this link", Toast.LENGTH_SHORT).show()
     }
 }

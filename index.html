@@ -15,10 +15,18 @@
     <h1 id="app-title">gtodo</h1>
     <div class="appbar-actions">
       <button id="today-btn" class="text-btn" title="Jump to today" aria-label="Jump to today">Today</button>
+      <button id="search-btn" class="icon-btn" title="Search all todos and Done" aria-label="Search">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
+      </button>
       <button id="done-btn" class="icon-btn" title="Completed (Done calendar)" aria-label="Completed">✓</button>
       <button id="refresh-btn" class="icon-btn" title="Refresh" aria-label="Refresh">↻</button>
       <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
     </div>
+    <!-- Replaces the title + actions while searching (same height, so sticky headers stay put) -->
+    <form id="search-bar" class="search-bar" role="search">
+      <input id="search-input" type="search" placeholder="Search todos and Done" autocomplete="off" enterkeyhint="search" />
+      <button type="button" id="search-close" class="icon-btn" aria-label="Close search">×</button>
+    </form>
   </header>
 
   <main id="main">
@@ -107,6 +115,16 @@
       </section>
 
       <section>
+        <h3>History</h3>
+        <p class="muted">How far back the lists go. Search always covers everything.</p>
+        <select id="settings-history">
+          <option value="365">1 year</option>
+          <option value="1095">3 years</option>
+          <option value="">All</option>
+        </select>
+      </section>
+
+      <section>
         <h3>OAuth Client ID</h3>
         <input id="settings-client-id" type="text" autocomplete="off" spellcheck="false" />
         <button id="settings-client-id-save" class="secondary">Update client ID</button>
@@ -145,7 +163,19 @@
     </form>
   </dialog>
 
-  <!-- Action sheet (reschedule, restore target) -->
+  <!-- Edit title -->
+  <dialog id="edit-dialog" class="sheet">
+    <form id="edit-form">
+      <h3>Edit title</h3>
+      <input id="edit-title" type="text" autocomplete="off" enterkeyhint="done" />
+      <div class="row-actions">
+        <button type="button" id="edit-cancel" class="secondary">Cancel</button>
+        <button type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Action sheet (row actions, restore target) -->
   <dialog id="sheet" class="sheet">
     <h3 class="sheet-title"></h3>
     <div class="sheet-actions"></div>

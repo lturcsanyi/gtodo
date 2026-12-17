@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import io.github.lturcsanyi.gtodo.data.Tab
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,25 +34,35 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -73,21 +86,33 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lturcsanyi.gtodo.data.TodoEvent
 import io.github.lturcsanyi.gtodo.data.openEvent
+import io.github.lturcsanyi.gtodo.data.openLink
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -133,12 +158,14 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
     val tabs = state.settings.tabs
     val currentTab = state.currentTab
     val showDone = state.showDone
+    val searching = state.searchQuery != null
     // Identifies the list on screen: a tab's calendar, or the Done view.
     val listKey: Long? = if (showDone) DONE_LIST_KEY else currentTab
     val visible = state.visibleEvents
     val today = LocalDate.now()
     val rows = remember(visible, today) { buildRows(visible, today) }
     val colors = remember(state.calendars) { state.calendars.associate { it.id to it.color } }
+    val due = remember(state.events, state.hidden, today) { state.dueByCalendar(today) }
     // One list per tab: sharing it makes the outgoing tab's rows fade out over the new ones.
     // Not key(listKey) { rememberLazyListState() }: a movable group here broke the
     // remembered slots after it, so Scaffold kept stale slot lambdas on tab switch.
@@ -147,6 +174,7 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
     var adding by remember { mutableStateOf(false) }
 
     BackHandler(enabled = showDone) { vm.toggleDone() }
+    BackHandler(enabled = searching) { vm.closeSearch() } // registered last: wins over Done
 
     LaunchedEffect(Unit) {
         vm.messages.collect { msg ->
@@ -199,13 +227,19 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
     }
 
     Scaffold(
+        topBar = {
+            if (searching) SearchBar(initial = state.searchQuery.orEmpty(), onChange = vm::setSearch, onClose = vm::closeSearch)
+        },
         bottomBar = {
             TabBar(
                 tabs = tabs,
                 current = currentTab,
                 showDone = showDone,
+                searching = searching,
                 colors = colors,
+                due = due,
                 onSelect = vm::selectTab,
+                onSearch = vm::openSearch,
                 onToday = ::scrollToToday,
                 onSync = vm::refresh,
                 onToggleDone = vm::toggleDone,
@@ -213,7 +247,7 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
             )
         },
         floatingActionButton = {
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!searching) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 TodayChip(direction = todayDirection, onClick = ::scrollToToday)
                 if (!showDone && currentTab != null) {
                     FloatingActionButton(onClick = { adding = true }) {
@@ -233,6 +267,13 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
                 .padding(padding),
         ) {
             when {
+                searching -> SearchResults(
+                    query = state.searchQuery.orEmpty(),
+                    results = state.searchResults,
+                    tagFor = { e -> if (e.calendarId == state.settings.doneCalendarId) "Done" else tabs.firstOrNull { it.calendarId == e.calendarId }?.name.orEmpty() },
+                    isDone = { it.calendarId == state.settings.doneCalendarId },
+                    onOpen = { e -> e.link?.let(context::openLink) ?: context.openEvent(e) },
+                )
                 !state.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
@@ -258,7 +299,11 @@ fun TodoScreen(vm: TodoViewModel, onOpenSettings: () -> Unit) {
                         onDelete = { confirmTick(); vm.delete(it) },
                         onRestore = { e, calendarId -> confirmTick(); vm.restore(e, calendarId) },
                         onReschedule = { e, day -> confirmTick(); vm.reschedule(e, day) },
-                        onOpen = { context.openEvent(it) },
+                        onMove = { e, calendarId -> confirmTick(); vm.move(e, calendarId) },
+                        onRename = vm::rename,
+                        // A link todo opens its link; the event is in the long-press menu.
+                        onOpen = { e -> e.link?.let(context::openLink) ?: context.openEvent(e) },
+                        onOpenEvent = { context.openEvent(it) },
                     )
                 }
             }
@@ -288,7 +333,10 @@ private fun EventList(
     onDelete: (TodoEvent) -> Unit,
     onRestore: (TodoEvent, Long) -> Unit,
     onReschedule: (TodoEvent, LocalDate) -> Unit,
+    onMove: (TodoEvent, Long) -> Unit,
+    onRename: (TodoEvent, String) -> Unit,
     onOpen: (TodoEvent) -> Unit,
+    onOpenEvent: (TodoEvent) -> Unit,
 ) {
     LazyColumn(
         state = listState,
@@ -308,7 +356,10 @@ private fun EventList(
                         onDelete = { onDelete(row.event) },
                         onRestore = { onRestore(row.event, it) },
                         onReschedule = { onReschedule(row.event, it) },
+                        onMove = { onMove(row.event, it) },
+                        onRename = { onRename(row.event, it) },
                         onOpen = { onOpen(row.event) },
+                        onOpenEvent = { onOpenEvent(row.event) },
                         modifier = Modifier.animateItem(),
                     )
                 }
@@ -338,7 +389,7 @@ private fun DayHeaderView(header: DayHeader) {
 
 private const val SWIPE_FRACTION = 0.5f // of the row width
 
-private enum class RowMenu { Reschedule, Restore }
+private enum class RowMenu { Actions, Restore }
 
 // Same targets as the PWA: Today / Tomorrow / Next Monday, minus the current day.
 private fun rescheduleOptions(current: LocalDate, today: LocalDate): List<Pair<String, LocalDate>> =
@@ -348,7 +399,8 @@ private fun rescheduleOptions(current: LocalDate, today: LocalDate): List<Pair<S
         "Next Monday" to today.with(TemporalAdjusters.next(DayOfWeek.MONDAY)),
     ).filter { it.second != current }
 
-// Todo rows: tap circle / swipe right = complete, long-press = reschedule menu.
+// Todo rows: tap circle / swipe right = complete, long-press = actions menu
+// (reschedule, move to another tab, edit title).
 // Done rows: tap circle = restore (asks which tab), swipe right = restore to the
 // tab you came from. Swipe left deletes in both.
 @Composable
@@ -361,11 +413,15 @@ private fun SwipeableEventRow(
     onDelete: () -> Unit,
     onRestore: (Long) -> Unit,
     onReschedule: (LocalDate) -> Unit,
+    onMove: (Long) -> Unit,
+    onRename: (String) -> Unit,
     onOpen: () -> Unit,
+    onOpenEvent: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var menu by remember { mutableStateOf<RowMenu?>(null) }
     var pickDay by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
 
     fun swipeRight() {
         if (!done) onComplete()
@@ -430,12 +486,12 @@ private fun SwipeableEventRow(
                 done = done,
                 onCheck = ::tapCheck,
                 onOpen = onOpen,
-                onLongPress = { if (!done) menu = RowMenu.Reschedule },
+                onLongPress = { if (!done) menu = RowMenu.Actions },
             )
         }
         DropdownMenu(expanded = menu != null, onDismissRequest = { menu = null }) {
             when (menu) {
-                RowMenu.Reschedule -> {
+                RowMenu.Actions -> {
                     rescheduleOptions(item.event.day, LocalDate.now()).forEach { (label, day) ->
                         DropdownMenuItem(text = { Text(label) }, onClick = { menu = null; onReschedule(day) })
                     }
@@ -444,6 +500,28 @@ private fun SwipeableEventRow(
                         leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
                         onClick = { menu = null; pickDay = true },
                     )
+                    val otherTabs = tabs.filter { it.calendarId != item.event.calendarId }
+                    if (otherTabs.isNotEmpty()) HorizontalDivider()
+                    otherTabs.forEach { tab ->
+                        DropdownMenuItem(
+                            text = { Text("Move to ${tab.name}") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null) },
+                            onClick = { menu = null; onMove(tab.calendarId) },
+                        )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Edit title…") },
+                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                        onClick = { menu = null; editing = true },
+                    )
+                    if (item.event.link != null) {
+                        DropdownMenuItem(
+                            text = { Text("Open in calendar") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) },
+                            onClick = { menu = null; onOpenEvent() },
+                        )
+                    }
                 }
                 RowMenu.Restore -> tabs.forEach { tab ->
                     DropdownMenuItem(text = { Text("Restore to ${tab.name}") }, onClick = { menu = null; onRestore(tab.calendarId) })
@@ -459,6 +537,25 @@ private fun SwipeableEventRow(
             onDismiss = { pickDay = false },
         )
     }
+    if (editing) {
+        EditTitleDialog(
+            initial = item.event.title,
+            onSave = { editing = false; onRename(it) },
+            onDismiss = { editing = false },
+        )
+    }
+}
+
+// The title with its URL (if any) short, underlined and in the link colour.
+// Same text as `displayTitle`.
+private fun linkedTitle(title: String, linkColor: Color): AnnotatedString {
+    val t = title.ifBlank { "(no title)" }
+    val link = linkIn(t) ?: return AnnotatedString(t)
+    return buildAnnotatedString {
+        append(t.substring(0, link.start))
+        withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)) { append(shortLink(link.url)) }
+        append(t.substring(link.end))
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -466,9 +563,10 @@ private fun SwipeableEventRow(
 private fun EventRow(
     item: EventItem,
     done: Boolean,
-    onCheck: () -> Unit,
+    onCheck: (() -> Unit)?, // null = read-only row (search results)
     onOpen: () -> Unit,
-    onLongPress: () -> Unit,
+    onLongPress: (() -> Unit)?,
+    tag: String? = null,    // tab name, shown after the title in search results
 ) {
     val e = item.event
     Surface(
@@ -490,7 +588,7 @@ private fun EventRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
-                    .clickable(onClick = onCheck)
+                    .then(if (onCheck != null) Modifier.clickable(onClick = onCheck) else Modifier)
                     .padding(start = 12.dp, end = 6.dp, top = 16.dp, bottom = 16.dp),
             ) {
                 if (done) {
@@ -531,8 +629,9 @@ private fun EventRow(
                     .background(Color(e.color))
             )
             Spacer(Modifier.width(10.dp))
+            val linkColor = MaterialTheme.colorScheme.primary
             Text(
-                e.displayTitle,
+                remember(e.title, linkColor) { linkedTitle(e.title, linkColor) },
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -540,6 +639,104 @@ private fun EventRow(
                     .weight(1f)
                     .padding(end = 16.dp, top = 12.dp, bottom = 12.dp),
             )
+            if (tag != null) {
+                Text(
+                    tag,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(end = 12.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+// Replaces the (absent) top bar while searching. The query lives here, not only
+// in the view model: a TextField fed from a StateFlow lags a frame and jumps the cursor.
+@Composable
+private fun SearchBar(initial: String, onChange: (String) -> Unit, onClose: () -> Unit) {
+    var text by rememberSaveable { mutableStateOf(initial) }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
+        ) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it; onChange(it) },
+                placeholder = { Text("Search all todos") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focus),
+            )
+            IconButton(onClick = onClose) {
+                Icon(Icons.Filled.Close, contentDescription = "Close search")
+            }
+        }
+    }
+}
+
+// Read-only matches from the tabs + Done, all history, each tagged with its tab.
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SearchResults(
+    query: String,
+    results: List<TodoEvent>?,
+    tagFor: (TodoEvent) -> String,
+    isDone: (TodoEvent) -> Boolean,
+    onOpen: (TodoEvent) -> Unit,
+) {
+    val today = LocalDate.now()
+    val rows = remember(results, today) { buildRows(results.orEmpty(), today) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(rows) { if (rows.items.isNotEmpty()) listState.scrollToItem(rows.anchor) }
+    if (rows.items.isEmpty()) {
+        val text = when {
+            query.trim().length < SEARCH_MIN_CHARS -> "Type at least $SEARCH_MIN_CHARS letters."
+            results == null -> "Searching…"
+            else -> "No matches."
+        }
+        // Scrollable so pull-to-refresh still works when empty.
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(text, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+    } else {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            rows.items.forEach { row ->
+                when (row) {
+                    is DayHeader -> stickyHeader(key = row.key) { DayHeaderView(row) }
+                    is EventItem -> item(key = row.key) {
+                        EventRow(
+                            item = row,
+                            done = isDone(row.event),
+                            onCheck = null,
+                            onOpen = { onOpen(row.event) },
+                            onLongPress = null,
+                            tag = tagFor(row.event),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -551,8 +748,11 @@ private fun TabBar(
     tabs: List<Tab>,
     current: Long?,
     showDone: Boolean,
+    searching: Boolean,
     colors: Map<Long, Int>,
+    due: Map<Long, Due>,
     onSelect: (Long) -> Unit,
+    onSearch: () -> Unit,
     onToday: () -> Unit,
     onSync: () -> Unit,
     onToggleDone: () -> Unit,
@@ -572,14 +772,15 @@ private fun TabBar(
             tabs.forEach { tab ->
                 TabPill(
                     label = tab.name,
-                    selected = !showDone && tab.calendarId == current,
+                    selected = !showDone && !searching && tab.calendarId == current,
                     onClick = { onSelect(tab.calendarId) },
+                    badge = due[tab.calendarId],
                 ) {
                     ColorDot(colors[tab.calendarId]?.let(::Color) ?: Color.Gray, 8)
                 }
             }
             if (showDone) {
-                TabPill(label = "Done", selected = true, onClick = {}) {
+                TabPill(label = "Done", selected = !searching, onClick = {}) {
                     Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                 }
             }
@@ -588,11 +789,18 @@ private fun TabBar(
                     Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Today") },
-                        leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
-                        onClick = { menuOpen = false; onToday() },
-                    )
+                    if (!searching) {
+                        DropdownMenuItem(
+                            text = { Text("Search") },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            onClick = { menuOpen = false; onSearch() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Today") },
+                            leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
+                            onClick = { menuOpen = false; onToday() },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(if (showDone) "Back to todos" else "Done") },
                         leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) },
@@ -614,9 +822,16 @@ private fun TabBar(
     }
 }
 
-// One pill in the tab bar, filled when selected. `leading` = colour dot or icon.
+// One pill in the tab bar, filled when selected. `leading` = colour dot or icon;
+// `badge` = todos due today or overdue (red when any is overdue).
 @Composable
-private fun RowScope.TabPill(label: String, selected: Boolean, onClick: () -> Unit, leading: @Composable () -> Unit) {
+private fun RowScope.TabPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    badge: Due? = null,
+    leading: @Composable () -> Unit,
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -625,7 +840,7 @@ private fun RowScope.TabPill(label: String, selected: Boolean, onClick: () -> Un
             .height(38.dp)
             .clip(RoundedCornerShape(19.dp))
             .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, onClick = onClick, role = Role.Tab)
             .padding(horizontal = 10.dp),
     ) {
         leading()
@@ -638,7 +853,27 @@ private fun RowScope.TabPill(label: String, selected: Boolean, onClick: () -> Un
             else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false), // the label shrinks, not the badge
         )
+        if (badge != null) {
+            val overdue = badge.overdue > 0
+            Spacer(Modifier.width(5.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 18.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (overdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 5.dp),
+            ) {
+                Text(
+                    "${badge.count}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (overdue) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 

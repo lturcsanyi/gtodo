@@ -3,14 +3,16 @@
 A personal productivity tool that treats your Google Calendar events as a todo list.
 
 - Dense, Things-style list view (Today, Tomorrow, later days)
-- Bottom tab bar with one tab per calendar (up to 5, reorderable, with a default; the bar only appears when you have 2+)
-- Tap an event → opens it in Google Calendar
+- Bottom tab bar with one tab per calendar (up to 5, reorderable, with a default; the bar only appears when you have 2+). Each tab shows how many todos are due today or overdue (red when any is overdue).
+- Tap an event → opens it in Google Calendar. **Link todos**: a URL in the title shows short (`instagram.com/p/…`) and tapping opens the link instead
 - **Complete** → moves the event to your "Done" calendar (tap the circle or swipe right). Works on single instances of recurring events too.
 - **Delete** → removes the event (× or swipe left)
-- **Undo**: complete, delete, reschedule and restore wait ~4 s with an Undo toast before writing
+- **Undo**: every change waits ~4 s with an Undo toast before writing
 - **Quick add** (+): title, Today / Tomorrow / any date, optional time (no time = all day)
-- **Reschedule** (clock icon): Today / Tomorrow / Next Monday / pick a date; keeps the time of day
+- **⋯ on a row**: reschedule (Today / Tomorrow / Next Monday / pick a date; keeps the time of day), **move to another tab**, **edit title**
 - **Done view** (✓ in the top bar): completed events; tap the filled circle to restore one to the tab it came from
+- **Search** (🔍 in the top bar): finds todos in every tab and in Done, across all history (Google's full-text search: title, description, location). Results are read-only and tagged with their tab
+- **History** setting: how far back the lists go — 1 year, 3 years or **All** (default; no lower bound)
 - Opens instantly from a local copy of the last list (readable offline), then refreshes; also refreshes when you come back to the app
 - Installable as a PWA on Android (and desktop)
 - Pure HTML + JS, no build step, hosted on GitHub Pages
@@ -107,6 +109,13 @@ python3 -m http.server 8000
 
 Then open `http://localhost:8000`. Make sure `http://localhost:8000` is in the **Authorized JavaScript origins** list (step 1.4) or sign-in will fail.
 
+Smoke test (needs Node and Google Chrome; no real Google account involved):
+
+```bash
+npm --prefix test install   # once
+node test/smoke.mjs         # prints PASS/FAIL per check; screenshots in test/out/
+```
+
 ---
 
 ## 5. Project layout
@@ -120,6 +129,7 @@ gtodo/
 ├── css/style.css           # dense list styling
 ├── apps-script/            # optional nightly automation (see apps-script/README.md)
 ├── android/                # optional native Android app + widget (see section 7)
+├── test/                   # dev-only smoke test (headless Chrome, fake Calendar API)
 └── js/
     ├── app.js              # entry, orchestrates everything
     ├── auth.js             # Google Identity Services token client
@@ -153,15 +163,22 @@ cd android
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-The release build is signed with the debug key (fine for sideloading, not for Play).
+The release build is signed with the debug key (fine for sideloading, not for Play). Its version code is the git commit count; Settings shows the version.
+
+UI smoke test on the connected phone (read-only, uses your real calendars; keeps the app installed):
+
+```bash
+android/smoke-test.sh
+```
 
 Differences from the PWA:
-- **Complete** = copy the event into the Done calendar + remove this instance (Android can't move events between calendars). The copy has a new id, no reminders, no attendees. Works on single instances of recurring events too.
+- **Complete** = copy the event into the Done calendar + remove this instance (Android can't move events between calendars). The copy has a new id, no reminders, no attendees. Works on single instances of recurring events too. **Move to another tab** works the same way, but keeps the reminders.
 - **Delete** and Complete wait ~4 s with an **Undo** snackbar before writing. Swipe right = complete, swipe left = delete.
 - **Quick add**: the + button adds to the current tab.
-- **Reschedule**: long-press a row. One instance of a recurring event is copied to the new day (no reminders on the copy) and the instance is cancelled.
+- **Long-press a row**: reschedule, move to another tab, edit title (and "Open in calendar" for link todos). Rescheduling one instance of a recurring event copies it to the new day and cancels the instance.
 - **Done view**: menu → Done. Tap the filled circle to pick the tab to restore to; swipe right restores to the tab you opened Done from.
-- **Row tap** opens the event in your default calendar app (choose it once with "Always").
+- **Search**: menu → Search. Matches titles only (case-insensitive), in every tab and Done, all history. **History** setting as in the PWA.
+- **Row tap** opens the event in your default calendar app (choose it once with "Always"), or the link of a link todo.
 - Settings are separate from the PWA (local calendar ids); set tabs again on first run. Only calendars with sync on appear.
 - **Widget**: overdue + today for one tab (default tab, or pick via "Reconfigure"). Tapping the circle completes immediately, without undo.
 

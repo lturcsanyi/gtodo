@@ -89,6 +89,37 @@
     };
   }
 
+  // ---- Link todos: a URL in the title shows short and opens on tap ----
+
+  const URL_RE = /https?:\/\/[^\s<>"]+/i;
+
+  // First URL in `text` as { url, start, end }, or null. Trailing punctuation
+  // ("see https://x.com/a.") is not part of it.
+  function linkIn(text) {
+    const m = URL_RE.exec(text || '');
+    if (!m) return null;
+    const url = m[0].replace(/[.,;:!?)\]]+$/, '');
+    return { url, start: m.index, end: m.index + url.length };
+  }
+
+  // "https://www.instagram.com/p/DZIASmFEyex/?img_index=5" → "instagram.com/p/DZIASmFEyex"
+  function shortLink(url) {
+    try {
+      const u = new URL(url);
+      const s = u.hostname.replace(/^www\./, '') + u.pathname.replace(/\/+$/, '');
+      return s.length > 40 ? s.slice(0, 39) + '…' : s;
+    } catch {
+      return url;
+    }
+  }
+
+  // Title for rows and toasts, with the URL (if any) in its short form.
+  function displayTitle(e) {
+    const title = e.summary || '(no title)';
+    const link = linkIn(title);
+    return link ? title.slice(0, link.start) + shortLink(link.url) + title.slice(link.end) : title;
+  }
+
   // Group events into ordered { dayKey, label, items[] }; within a day all-day
   // events come first, then by start time (same as Android).
   function groupByDay(events) {
@@ -177,12 +208,14 @@
     row.addEventListener('pointercancel', finish);
   }
 
-  // mode 'todo': check = complete, clock = reschedule. mode 'done': the check is
-  // filled and tapping it restores. Swipe right does the check's action,
-  // swipe left deletes.
+  // mode 'todo': check = complete, ⋯ = actions (reschedule, move, edit). mode
+  // 'done': the check is filled and tapping it restores. Swipe right does the
+  // check's action, swipe left deletes. mode 'search': read-only rows from any
+  // calendar, tagged with `labelFor(e)`, filled check when `isDone(e)`.
   function renderEventList(container, events, handlers) {
     container.innerHTML = '';
     const done = handlers.mode === 'done';
+    const search = handlers.mode === 'search';
     const todayKey = dayKey(new Date());
     let firstFutureMarked = false;
     const colorFor = handlers.colorFor || (() => 'transparent');
@@ -219,17 +252,19 @@
 
         // Whole left zone (circle + time, everything left of the color bar) is
         // one big tap target — the 20px circle alone is too small.
-        const completeBtn = document.createElement('button');
+        const completeBtn = document.createElement(search ? 'span' : 'button');
         completeBtn.className = 'event-complete';
-        completeBtn.title = done ? 'Restore' : 'Complete (move to Done)';
-        completeBtn.setAttribute('aria-label', done ? 'Restore' : 'Complete');
-        completeBtn.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          handlers.onComplete(e, row);
-        });
+        if (!search) {
+          completeBtn.title = done ? 'Restore' : 'Complete (move to Done)';
+          completeBtn.setAttribute('aria-label', done ? 'Restore' : 'Complete');
+          completeBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            handlers.onComplete(e, row);
+          });
+        }
 
         const check = document.createElement('span');
-        check.className = 'event-check' + (done ? ' checked' : '');
+        check.className = 'event-check' + (done || (search && handlers.isDone(e)) ? ' checked' : '');
         completeBtn.appendChild(check);
 
         const time = document.createElement('span');
@@ -246,43 +281,60 @@
 
         const title = document.createElement('span');
         title.className = 'event-title';
-        title.textContent = e.summary || '(no title)';
+        const link = linkIn(e.summary);
+        if (link) {
+          const a = document.createElement('span');
+          a.className = 'event-link';
+          a.textContent = shortLink(link.url);
+          title.append(e.summary.slice(0, link.start), a, e.summary.slice(link.end));
+        } else {
+          title.textContent = e.summary || '(no title)';
+        }
+        if (search) {
+          const tag = document.createElement('span');
+          tag.className = 'event-tag';
+          tag.textContent = handlers.labelFor(e);
+          title.appendChild(tag);
+        }
         content.appendChild(title);
 
         const actions = document.createElement('span');
         actions.className = 'event-actions';
-        if (!done && handlers.onSnooze) {
-          const snooze = document.createElement('button');
-          snooze.className = 'event-snooze';
-          snooze.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M5 3 2 6M19 3l3 3"/></svg>';
-          snooze.title = 'Reschedule';
-          snooze.setAttribute('aria-label', 'Reschedule');
-          snooze.addEventListener('click', (ev) => {
+        if (!done && !search && handlers.onMore) {
+          const more = document.createElement('button');
+          more.className = 'event-more';
+          more.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>';
+          more.title = 'Reschedule, move, edit';
+          more.setAttribute('aria-label', 'More actions');
+          more.addEventListener('click', (ev) => {
             ev.stopPropagation();
-            handlers.onSnooze(e, row);
+            handlers.onMore(e, row);
           });
-          actions.appendChild(snooze);
+          actions.appendChild(more);
         }
-        const del = document.createElement('button');
-        del.className = 'event-delete';
-        del.textContent = '×';
-        del.title = 'Delete';
-        del.setAttribute('aria-label', 'Delete');
-        del.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          handlers.onDelete(e, row);
-        });
-        actions.appendChild(del);
+        if (!search) {
+          const del = document.createElement('button');
+          del.className = 'event-delete';
+          del.textContent = '×';
+          del.title = 'Delete';
+          del.setAttribute('aria-label', 'Delete');
+          del.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            handlers.onDelete(e, row);
+          });
+          actions.appendChild(del);
+        }
         content.appendChild(actions);
 
-        attachSwipe(row, content, () => handlers.onComplete(e, row), () => handlers.onDelete(e, row));
+        if (!search) attachSwipe(row, content, () => handlers.onComplete(e, row), () => handlers.onDelete(e, row));
 
-        // Tap on the row body (title/time area) opens the event in Calendar.
-        // Skip if the user is selecting text — copying shouldn't navigate.
+        // Tap on the row body opens the link of a link todo, else the event in
+        // Calendar. Skip if the user is selecting text — copying shouldn't navigate.
         row.addEventListener('click', () => {
           if (row.dataset.swiped) return;
           if (window.getSelection && window.getSelection().toString().length > 0) return;
-          if (e.htmlLink) window.open(e.htmlLink, '_blank', 'noopener');
+          const target = link ? link.url : e.htmlLink;
+          if (target) window.open(target, '_blank', 'noopener');
         });
 
         container.appendChild(row);
@@ -462,7 +514,8 @@
   }
 
   // ---- Action sheet (bottom sheet with a list of choices) ----
-  // actions: [{ label, onClick }] or [{ label, date: true, onPick('YYYY-MM-DD') }]
+  // actions: { label, onClick } | { label, date: true, onPick('YYYY-MM-DD') }
+  //          | { section: 'Heading' } (a small label above the next buttons)
 
   function actionSheet(title, actions) {
     const dlg = document.getElementById('sheet');
@@ -470,6 +523,13 @@
     const list = dlg.querySelector('.sheet-actions');
     list.innerHTML = '';
     for (const a of actions) {
+      if (a.section) {
+        const h = document.createElement('div');
+        h.className = 'sheet-section';
+        h.textContent = a.section;
+        list.appendChild(h);
+        continue;
+      }
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'sheet-btn';
@@ -555,6 +615,8 @@
     hideToast,
     actionSheet,
     enablePullToRefresh,
+    displayTitle,
+    linkIn,
     // date helpers
     startOfDay,
     addDays,

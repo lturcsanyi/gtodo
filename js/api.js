@@ -45,19 +45,21 @@
   // localStorage cache small). complete() re-reads the full event when it copies.
   const LIST_FIELDS = 'nextPageToken,items(id,summary,start,end,colorId,htmlLink,recurringEventId,extendedProperties)';
 
-  // List events from a single calendar, between two ISO timestamps. Paginates fully.
-  async function listEventsForCalendar(calendarId, timeMin, timeMax) {
+  // List events from a single calendar up to `timeMax` (ISO), from `timeMin`
+  // (null = no lower bound), matching `q` if given. Paginates fully.
+  async function listEventsForCalendar(calendarId, timeMin, timeMax, q) {
     const items = [];
     let pageToken = null;
     do {
       const params = new URLSearchParams({
-        timeMin,
         timeMax,
         singleEvents: 'true',
         orderBy: 'startTime',
         maxResults: '2500',
         fields: LIST_FIELDS,
       });
+      if (timeMin) params.set('timeMin', timeMin);
+      if (q) params.set('q', q); // Google's full-text search: title, description, location
       if (pageToken) params.set('pageToken', pageToken);
       const data = await call(`/calendars/${encodeURIComponent(calendarId)}/events?${params}`);
       for (const e of (data.items || [])) items.push({ ...e, _calendarId: calendarId });
@@ -67,18 +69,18 @@
   }
 
   // Fan-out across multiple calendars; merged + sorted by start time.
-  // Defaults to a wide window: 1000 days back, 365 days ahead.
-  async function listEvents(calendarIds, opts = {}) {
-    const { daysBefore = 1000, daysAhead = 365 } = opts;
+  // `daysBefore` = the history setting (null = all history); 365 days ahead.
+  // `q` = search instead of listing.
+  async function listEvents(calendarIds, { daysBefore = null, daysAhead = 365, q = '' } = {}) {
     const now = new Date();
-    const timeMin = new Date(now.getTime() - daysBefore * 24 * 60 * 60 * 1000).toISOString();
+    const timeMin = daysBefore ? new Date(now.getTime() - daysBefore * 24 * 60 * 60 * 1000).toISOString() : null;
     const timeMax = new Date(now.getTime() + daysAhead  * 24 * 60 * 60 * 1000).toISOString();
-    console.log(`[gtodo] fetching events: ${timeMin}  →  ${timeMax}  across ${calendarIds.length} calendar(s)`);
+    console.log(`[gtodo] fetching events: ${timeMin || 'all history'}  →  ${timeMax}${q ? ` matching "${q}"` : ''}  across ${calendarIds.length} calendar(s)`);
     const errors = [];
     const results = await Promise.all(
       calendarIds.map(async id => {
         try {
-          const items = await listEventsForCalendar(id, timeMin, timeMax);
+          const items = await listEventsForCalendar(id, timeMin, timeMax, q);
           console.log(`[gtodo] ${id}: ${items.length} events`);
           return items;
         } catch (err) {
@@ -140,8 +142,9 @@
   // so a recurring instance is copied to `destCalId` and then cancelled at the
   // source (same trick as the Android app). `privateProps` are merged into
   // extendedProperties.private of the result (complete stamps the origin tab
-  // there so "restore" knows where to send it back).
-  async function relocateEvent(srcCalId, event, destCalId, privateProps = {}) {
+  // there so "restore" knows where to send it back). `finished`: the copy of a
+  // completed todo gets no reminders.
+  async function relocateEvent(srcCalId, event, destCalId, { privateProps = {}, finished = false } = {}) {
     if (event.recurringEventId) {
       const src = await getEvent(srcCalId, event.id);
       const copy = await insertEvent(destCalId, {
@@ -156,7 +159,7 @@
         extendedProperties: {
           private: { ...((src.extendedProperties || {}).private || {}), ...privateProps },
         },
-        reminders: { useDefault: false }, // no reminders on finished todos
+        reminders: finished ? { useDefault: false } : src.reminders,
       });
       try {
         await deleteEvent(srcCalId, event.id);

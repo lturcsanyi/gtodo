@@ -85,6 +85,19 @@ body.has-tabbar {
   gap: 6px;
 }
 
+/* Search mode: the search field takes the app bar's place. */
+.search-bar { display: none; }
+body.searching .search-bar {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+}
+body.searching #app-title,
+body.searching .appbar-actions { display: none; }
+#search-input { padding: 6px 10px; }
+#search-input::-webkit-search-cancel-button { display: none; } /* the bar's own × closes search */
+
 .icon-btn {
   background: transparent;
   border: 0;
@@ -135,7 +148,7 @@ body.has-tabbar {
 .card h3 { font-size: 13px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 20px 0 8px 0; }
 .card p { color: var(--text-muted); margin: 0 0 16px 0; }
 
-input[type="text"], select {
+input[type="text"], input[type="search"], select {
   width: 100%;
   padding: 10px 12px;
   font-size: 15px;
@@ -146,7 +159,7 @@ input[type="text"], select {
   outline: none;
   font-family: inherit;
 }
-input[type="text"]:focus, select:focus {
+input[type="text"]:focus, input[type="search"]:focus, select:focus {
   border-color: var(--accent);
 }
 
@@ -411,13 +424,31 @@ button.secondary:hover { background: var(--border); }
   word-break: break-word;
 }
 
+.event-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.event-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--border);
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 18px;
+  vertical-align: 1px;
+}
+
 .event-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
 }
 
-.event-snooze,
+.event-more,
 .event-delete {
   width: 28px;
   height: 28px;
@@ -430,27 +461,27 @@ button.secondary:hover { background: var(--border); }
   cursor: pointer;
   font-size: 16px;
 }
-.event-row:hover .event-snooze,
+.event-row:hover .event-more,
 .event-row:hover .event-delete,
-.event-row:focus-within .event-snooze,
+.event-row:focus-within .event-more,
 .event-row:focus-within .event-delete {
   opacity: 1;
 }
 @media (hover: none) {
   /* always show on touch devices */
-  .event-snooze,
+  .event-more,
   .event-delete { opacity: 0.6; }
 }
 .event-delete:hover {
   color: var(--danger);
   background: var(--border);
 }
-.event-snooze {
+.event-more {
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
-.event-snooze:hover {
+.event-more:hover {
   color: var(--accent);
   background: var(--border);
 }
@@ -504,6 +535,23 @@ button.secondary:hover { background: var(--border); }
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.tab-badge {
+  flex-shrink: 0;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  background: var(--border);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+.tab-badge.overdue {
+  background: var(--danger);
+  color: #fff;
 }
 
 .tab.active { color: var(--accent); }
@@ -684,6 +732,15 @@ dialog.sheet h3 { margin: 0 0 12px 0; font-size: 16px; }
   flex-direction: column;
   gap: 6px;
 }
+.sheet-section {
+  margin: 8px 2px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sheet-section:first-child { margin-top: 0; }
 .sheet-btn {
   text-align: left;
   padding: 12px 14px;
@@ -741,7 +798,7 @@ input[type="time"] {
 @media (max-width: 480px) {
   .event-content { grid-template-columns: auto 3px 1fr auto; gap: 8px; padding: 12px 4px; }
   .event-complete { grid-template-columns: 24px 52px; gap: 8px; margin: -12px 0 -12px -4px; padding: 12px 0 12px 4px; }
-  .event-snooze,
+  .event-more,
   .event-delete { opacity: 0.5; }
   .card { margin: 16px 0; padding: 16px; }
 

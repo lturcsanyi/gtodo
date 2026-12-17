@@ -1,0 +1,12 @@
+{
+  "name": "gtodo-smoke",
+  "private": true,
+  "type": "module",
+  "description": "Dev-only smoke test for the PWA: headless Chrome against a fake Calendar API. Not part of the app.",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^25.9.0"
+  }
+}
